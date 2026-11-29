@@ -161,6 +161,8 @@ export function errorMessage(e: unknown): string {
       return t.err.notLocal;
     case 'AUTH':
       return t.err.auth;
+    case 'QR_AUTH':
+      return t.err.authQr;
     case 'SHARE':
     case 'NOT_DISK':
       return t.err.share;

@@ -57,6 +57,8 @@ const fr = {
     unreachable: "PC injoignable. Il est allumé, sur le même Wi-Fi, réseau « Privé » ?",
     notLocal: "Cette adresse n'est pas sur ton réseau.",
     auth: "Mot de passe refusé. Compte Microsoft : ton e-mail et son mot de passe, pas le PIN.",
+    authQr:
+      "Mot de passe refusé : ce code n'est plus le bon. Chaque lancement du fichier PixelGuard-PC en donne un nouveau, scanne le dernier affiché sur le PC. Après 10 essais ratés, Windows bloque le compte 10 minutes.",
     share: "Dossier partagé introuvable.",
     denied: "Ce compte n'a pas le droit d'écrire dans ce dossier.",
     diskFull: 'Le disque du PC est plein.',
@@ -437,6 +439,8 @@ const en: Dict = {
     unreachable: "Can't reach the PC. Is it on, on the same Wi-Fi, network set to Private?",
     notLocal: "This address isn't on your network.",
     auth: "Password refused. Microsoft account: your e-mail and its password, not the PIN.",
+    authQr:
+      "Password refused: this code is out of date. Each run of the PixelGuard-PC file makes a new one, so scan the latest one shown on the PC. After 10 failed tries, Windows locks the account for 10 minutes.",
     share: "Shared folder not found.",
     denied: "This account can't write to this folder.",
     diskFull: "The PC's disk is full.",

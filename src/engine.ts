@@ -662,8 +662,25 @@ export async function moveToTrash(pcId: string, verified: FreeCandidate[]): Prom
 /**
  * Le QR du PC préparé : on se connecte, on vérifie que c'est bien ce PC qui répond à l'adresse,
  * on teste l'écriture. Renvoie le PC prêt à enregistrer (le mot de passe est celui du code).
+ * Un refus du mot de passe veut dire ici un code périmé (le fichier du PC relancé en donne un
+ * nouveau) ou le compte bloqué par Windows après trop d'essais, pas une affaire de compte Microsoft.
  */
 export async function pairFromCode(
+  p: Pairing,
+  opts: { id: string; encrypt: boolean; lang: Lang },
+): Promise<{ pc: PcSettings; encrypted: boolean; info: LoginInfo }> {
+  try {
+    return await pairFromCodeOnce(p, opts);
+  } catch (e) {
+    const code = errorCode(e);
+    if (code === 'AUTH' || (code === 'SMB' && /STATUS_(LOGON_FAILURE|ACCOUNT_LOCKED_OUT)/.test(String((e as Error)?.message)))) {
+      throw Object.assign(new Error(t.err.authQr), { code: 'QR_AUTH' });
+    }
+    throw e;
+  }
+}
+
+async function pairFromCodeOnce(
   p: Pairing,
   opts: { id: string; encrypt: boolean; lang: Lang },
 ): Promise<{ pc: PcSettings; encrypted: boolean; info: LoginInfo }> {
