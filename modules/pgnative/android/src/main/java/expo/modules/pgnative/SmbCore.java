@@ -142,23 +142,17 @@ public final class SmbCore {
   /**
    * NTLM de smbj, avec un contrôle avant de répondre au défi : si le PC annonce un autre nom que
    * celui appairé, on s'arrête là. Ni l'utilisateur ni la réponse au mot de passe ne partent.
+   *
+   * Hérite de NtlmAuthenticator, ne l'enveloppe pas : smbj ne branche son NtlmSealer (le MIC
+   * d'intégrité NTLM/SPNEGO) que sur un `instanceof NtlmAuthenticator`. Sans MIC, Windows accepte
+   * le mot de passe puis refuse la fin de l'échange (STATUS_INVALID_PARAMETER) : c'était le
+   * « mot de passe refusé » de l'appairage en 0.4.0 et 0.5.0.
    */
-  static final class PinnedNtlm implements Authenticator {
-    private final NtlmAuthenticator inner = new NtlmAuthenticator();
+  static final class PinnedNtlm extends NtlmAuthenticator {
     private final Pin pin;
 
     PinnedNtlm(Pin pin) {
       this.pin = pin;
-    }
-
-    @Override
-    public void init(SmbConfig config) {
-      inner.init(config);
-    }
-
-    @Override
-    public boolean supports(AuthenticationContext context) {
-      return inner.supports(context);
     }
 
     @Override
@@ -172,7 +166,7 @@ public final class SmbCore {
           throw new IOException("Ce n'est pas le PC appairé");
         }
       }
-      return inner.authenticate(context, gssToken, connectionContext);
+      return super.authenticate(context, gssToken, connectionContext);
     }
   }
 
