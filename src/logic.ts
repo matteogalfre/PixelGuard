@@ -68,7 +68,8 @@ export function variantKey(name: string): string {
   return (root.replace(/ \(\d+\)$/, '') + ext).toLowerCase();
 }
 
-export type RemoteFile = { name: string; size: number };
+/** Un fichier du PC. `sub` : le sous-dossier où il est rangé dans le dossier du mois (« La Réunion »). */
+export type RemoteFile = { name: string; size: number; sub?: string };
 
 /** Ce qu'on sait d'un dossier du mois sur le PC (Windows ne distingue pas les majuscules). */
 export type FolderState = {
@@ -83,6 +84,17 @@ export function folderState(files: RemoteFile[]): FolderState {
     addToFolder(state, f);
   }
   return state;
+}
+
+/**
+ * Un fichier rangé dans un sous-dossier du mois (« 2026 Novembre/La Réunion ») : il compte comme
+ * déjà sur le PC, mais son nom ne bloque pas celui d'un envoi à la racine du mois.
+ */
+export function addPresent(state: FolderState, f: RemoteFile): void {
+  const key = variantKey(f.name);
+  const list = state.byKey.get(key);
+  if (list) list.push(f);
+  else state.byKey.set(key, [f]);
 }
 
 export function addToFolder(state: FolderState, f: RemoteFile): void {
@@ -102,7 +114,7 @@ export type Decision = { action: 'skip' | 'upload'; remoteName: string };
 export function decide(name: string, size: number, folder: FolderState): Decision {
   const clean = sanitizeSegment(name);
   const same = folder.byKey.get(variantKey(clean))?.find((f) => f.size === size);
-  if (same) return { action: 'skip', remoteName: same.name };
+  if (same) return { action: 'skip', remoteName: same.sub ? joinPath(same.sub, same.name) : same.name };
   return { action: 'upload', remoteName: freeName(clean, folder) };
 }
 
@@ -447,20 +459,24 @@ export function quarantinePath(root: string, path: string, attempt = 0): string 
 
 const ALL_MONTHS = [...MONTHS.fr, ...MONTHS.en];
 
-/** Le mois d'un dossier du PC (« 2026 Novembre », « 2026/11 Novembre »), ou null. */
+/**
+ * Le mois d'un dossier du PC (« 2026 Novembre », « 2026/11 Novembre »), ou null. Un sous-dossier
+ * rangé dans un mois (« 2026 Novembre/La Réunion ») compte pour ce mois.
+ */
 export function monthOfFolder(rel: string): number | null {
-  const parts = rel.split('/');
-  const last = parts[parts.length - 1] ?? '';
-  const m1 = /^(\d{4}) (.+)$/.exec(last);
-  if (m1) {
-    const i = ALL_MONTHS.findIndex((m) => m.toLowerCase() === m1[2].toLowerCase());
-    if (i >= 0) return Number(m1[1]) * 100 + (i % 12) + 1;
-  }
-  const m2 = /^(\d{2}) .+$/.exec(last);
-  const year = parts.length >= 2 ? /^(\d{4})$/.exec(parts[parts.length - 2]) : null;
-  if (m2 && year) {
-    const mo = Number(m2[1]);
-    if (mo >= 1 && mo <= 12) return Number(year[1]) * 100 + mo;
+  const parts = rel.split('/').filter(Boolean);
+  for (let i = parts.length - 1; i >= 0; i--) {
+    const m1 = /^(\d{4}) (.+)$/.exec(parts[i]);
+    if (m1) {
+      const k = ALL_MONTHS.findIndex((m) => m.toLowerCase() === m1[2].toLowerCase());
+      if (k >= 0) return Number(m1[1]) * 100 + (k % 12) + 1;
+    }
+    const m2 = /^(\d{2}) .+$/.exec(parts[i]);
+    const year = i > 0 ? /^(\d{4})$/.exec(parts[i - 1]) : null;
+    if (m2 && year) {
+      const mo = Number(m2[1]);
+      if (mo >= 1 && mo <= 12) return Number(year[1]) * 100 + mo;
+    }
   }
   return null;
 }

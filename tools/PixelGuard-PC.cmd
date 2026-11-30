@@ -159,10 +159,41 @@ function Enable-Versions([string]$dir) {
   }
 }
 
-# Le disque dur externe : on y marque le dossier choisi (fichier caché « .pixelguard-disque »),
-# ce qui le retrouve quelle que soit sa lettre. Une tâche du système regarde toutes les 10 minutes
-# s'il est branché et y copie ce qui manque (voir $DiskWorker plus bas). Elle n'efface ni ne
-# remplace jamais rien sur le disque, et laisse un bilan que l'appli affiche.
+# Le disque dur externe. Une tâche du système, « PixelGuard disque dur », passe chaque minute
+# (voir $DiskWorker plus bas). Elle note les disques externes branchés, applique la demande du
+# téléphone (« copier sur ce disque, dans ce dossier »), et copie ce qui manque sur le disque
+# choisi. Le dossier choisi est marqué (fichier caché « .pixelguard-disque ») : il est retrouvé
+# quelle que soit la lettre du disque. Rien n'est jamais effacé ni remplacé sur le disque.
+function Install-DiskWatcher([string]$dir, $guid = $null, $rel = $null) {
+  # Le dossier de l'outil : seuls le système et les administrateurs peuvent y écrire, puisque la
+  # tâche y lance un script avec les droits du système.
+  New-Item -ItemType Directory -Force -Path $ToolDir | Out-Null
+  & icacls $ToolDir /inheritance:r /grant:r '*S-1-5-18:(OI)(CI)F' '*S-1-5-32-544:(OI)(CI)F' '*S-1-5-32-545:(OI)(CI)RX' | Out-Null
+  $worker = Join-Path $ToolDir 'disque.ps1'
+  [IO.File]::WriteAllText($worker, $DiskWorker, (New-Object Text.UTF8Encoding $true))
+  $cfgPath = Join-Path $ToolDir 'disque.json'
+  $current = $null
+  if (Test-Path -LiteralPath $cfgPath) { try { $current = Get-Content -LiteralPath $cfgPath -Raw | ConvertFrom-Json } catch { } }
+  # Sans nouveau disque, on garde celui déjà choisi (le dossier des photos, lui, suit $dir).
+  if ($null -eq $guid) { $guid = if ($current) { [string]$current.guid } else { '' } }
+  if ($null -eq $rel) { $rel = if ($current) { [string]$current.rel } else { '' } }
+  $cfg = [ordered]@{ guid = $guid; rel = $rel; source = $dir }
+  [IO.File]::WriteAllText($cfgPath, ($cfg | ConvertTo-Json), (New-Object Text.UTF8Encoding $false))
+  if (-not $current -or $current.guid -ne $guid -or $current.source -ne $dir) {
+    Remove-Item (Join-Path $ToolDir 'etat.json') -ErrorAction SilentlyContinue
+  }
+  $action = New-ScheduledTaskAction -Execute 'powershell.exe' `
+    -Argument "-NoProfile -NonInteractive -WindowStyle Hidden -ExecutionPolicy Bypass -File ""$worker"""
+  $every = New-ScheduledTaskTrigger -Once -At (Get-Date).AddMinutes(1) -RepetitionInterval (New-TimeSpan -Minutes 1)
+  $boot = New-ScheduledTaskTrigger -AtStartup
+  $settings = New-ScheduledTaskSettingsSet -StartWhenAvailable -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries `
+    -MultipleInstances IgnoreNew -ExecutionTimeLimit (New-TimeSpan -Hours 12)
+  Register-ScheduledTask -TaskName $DiskTask -Action $action -Trigger @($every, $boot) -Settings $settings `
+    -User 'SYSTEM' -RunLevel Highest -Description (T 'PixelGuard : copie les photos sur le disque dur externe quand il est branché' 'PixelGuard: copies the photos to the external hard drive when it is plugged in') -Force | Out-Null
+  Start-ScheduledTask -TaskName $DiskTask
+}
+
+# [S] : choisir le dossier du disque ici, sur le PC (sinon, ça se fait depuis le téléphone).
 function Set-DiskSync([string]$dir) {
   Say ''
   Say (T 'Branche le disque dur, puis choisis le dossier où ranger les photos dessus.' 'Plug in the hard drive, then pick the folder for the photos on it.')
@@ -184,44 +215,17 @@ function Set-DiskSync([string]$dir) {
     Set-Content -LiteralPath $marker -Value $guid -Encoding ASCII
     (Get-Item -LiteralPath $marker -Force).Attributes = 'Hidden'
   }
-  # Le dossier de l'outil : seuls le système et les administrateurs peuvent y écrire, puisque la
-  # tâche y lance un script avec les droits du système.
-  New-Item -ItemType Directory -Force -Path $ToolDir | Out-Null
-  & icacls $ToolDir /inheritance:r /grant:r '*S-1-5-18:(OI)(CI)F' '*S-1-5-32-544:(OI)(CI)F' '*S-1-5-32-545:(OI)(CI)RX' | Out-Null
-  $worker = Join-Path $ToolDir 'disque.ps1'
-  [IO.File]::WriteAllText($worker, $DiskWorker, (New-Object Text.UTF8Encoding $true))
-  $cfg = [ordered]@{ guid = $guid; rel = $rel; source = $dir }
-  [IO.File]::WriteAllText((Join-Path $ToolDir 'disque.json'), ($cfg | ConvertTo-Json), (New-Object Text.UTF8Encoding $false))
-  Remove-Item (Join-Path $ToolDir 'etat.json') -ErrorAction SilentlyContinue
-  $action = New-ScheduledTaskAction -Execute 'powershell.exe' `
-    -Argument "-NoProfile -NonInteractive -WindowStyle Hidden -ExecutionPolicy Bypass -File ""$worker"""
-  $every = New-ScheduledTaskTrigger -Once -At (Get-Date).AddMinutes(1) -RepetitionInterval (New-TimeSpan -Minutes 10)
-  $boot = New-ScheduledTaskTrigger -AtStartup
-  $settings = New-ScheduledTaskSettingsSet -StartWhenAvailable -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries `
-    -MultipleInstances IgnoreNew -ExecutionTimeLimit (New-TimeSpan -Hours 12)
-  Register-ScheduledTask -TaskName $DiskTask -Action $action -Trigger @($every, $boot) -Settings $settings `
-    -User 'SYSTEM' -RunLevel Highest -Description (T 'PixelGuard : copie les photos sur le disque dur externe quand il est branché' 'PixelGuard: copies the photos to the external hard drive when it is plugged in') -Force | Out-Null
-  Start-ScheduledTask -TaskName $DiskTask
+  Install-DiskWatcher $dir $guid $rel
   Say ((T '  Synchro réglée vers ' '  Sync set up to ') + $picked) Green
-  Say (T '  Dès que ce disque est branché (contrôlé toutes les 10 min), les nouvelles photos y sont copiées puis vérifiées. Rien n''y est jamais effacé ni remplacé. L''appli affiche le bilan.' `
-         '  Whenever this drive is plugged in (checked every 10 min), new photos are copied to it and checked. Nothing on it is ever deleted or replaced. The app shows the summary.') Gray
-}
-
-# Le dossier des photos a changé : la synchro suit.
-function Update-DiskSource([string]$dir) {
-  $path = Join-Path $ToolDir 'disque.json'
-  if (-not (Test-Path -LiteralPath $path)) { return }
-  $cfg = Get-Content -LiteralPath $path -Raw | ConvertFrom-Json
-  if ($cfg.source -eq $dir) { return }
-  $next = [ordered]@{ guid = $cfg.guid; rel = $cfg.rel; source = $dir }
-  [IO.File]::WriteAllText($path, ($next | ConvertTo-Json), (New-Object Text.UTF8Encoding $false))
-  Remove-Item (Join-Path $ToolDir 'etat.json') -ErrorAction SilentlyContinue
+  Say (T '  Dès que ce disque est branché (contrôlé chaque minute), les nouvelles photos y sont copiées puis vérifiées. Rien n''y est jamais effacé ni remplacé. L''appli affiche le bilan.' `
+         '  Whenever this drive is plugged in (checked every minute), new photos are copied to it and checked. Nothing on it is ever deleted or replaced. The app shows the summary.') Gray
 }
 
 function Remove-PixelGuard {
   $share = Get-SmbShare -Name $ShareName -ErrorAction SilentlyContinue
   if ($share) {
     Remove-Item -LiteralPath (Join-Path $share.Path '.pixelguard-disque.json') -Force -ErrorAction SilentlyContinue
+    Remove-Item -LiteralPath (Join-Path $share.Path '.pixelguard-disque-demande.json') -Force -ErrorAction SilentlyContinue
     & icacls $share.Path /remove $User | Out-Null
     Remove-SmbShare -Name $ShareName -Force
   }
@@ -279,11 +283,19 @@ function Main {
 
   $existing = Get-LocalUser -Name $User -ErrorAction SilentlyContinue
   $changeFolder = $false
+  # Un nouveau mot de passe (et donc un code à rescanner) seulement à la première installation ou
+  # sur demande : relancer le fichier pour le mettre à jour ne coupe pas le téléphone.
+  $newCode = -not $existing
   if ($existing) {
     Say (T 'PixelGuard est déjà installé sur ce PC.' 'PixelGuard is already set up on this PC.')
-    $a = Read-Host (T '[N]ouveau code pour un téléphone, changer de [D]ossier, [S]ynchro avec un disque dur, ou [R]etirer PixelGuard ? (N/d/s/r)' `
-                      '[N]ew code for a phone, change the [F]older, [S]ync a hard drive, or [R]emove PixelGuard? (N/f/s/r)')
+    Say (T '  Entrée : mettre à jour, rien à refaire sur le téléphone' '  Enter: update, nothing to redo on the phone')
+    Say (T '  [N] : nouveau code pour un téléphone (nouveau mot de passe, à rescanner)' '  [N]: new code for a phone (new password, scan it again)')
+    Say (T '  [D] : changer de dossier' '  [F]: change the folder')
+    Say (T '  [S] : choisir ici le disque dur où copier les photos' '  [S]: pick here the hard drive to copy the photos to')
+    Say (T '  [R] : retirer PixelGuard' '  [R]: remove PixelGuard')
+    $a = Read-Host (T 'Ton choix' 'Your choice')
     if ($a -match '^[rR]') { Remove-PixelGuard; return }
+    $newCode = $a -match '^[nN]'
     if ($a -match '^[sS]') {
       $current = Get-SmbShare -Name $ShareName -ErrorAction SilentlyContinue
       if ($current) { Set-DiskSync $current.Path } else { Say (T 'Pas de dossier partagé : choisis d''abord [N].' 'No shared folder: pick [N] first.') Yellow }
@@ -306,16 +318,19 @@ function Main {
     $share = $null
   }
 
-  # 2. Le compte réservé à l'appli : un nouveau mot de passe à chaque fois.
-  $pass = New-Password
-  $secure = ConvertTo-SecureString $pass -AsPlainText -Force
-  if ($existing) {
-    Set-LocalUser -Name $User -Password $secure -PasswordNeverExpires $true
-    Enable-LocalUser -Name $User
-  } else {
-    New-LocalUser -Name $User -Password $secure -PasswordNeverExpires -UserMayNotChangePassword -AccountNeverExpires `
-      -FullName 'PixelGuard' -Description (T 'Compte de PixelGuard (photos du téléphone)' 'PixelGuard account (phone photos)') | Out-Null
+  # 2. Le compte réservé à l'appli. Nouveau mot de passe seulement s'il faut un nouveau code.
+  $pass = $null
+  if ($newCode) {
+    $pass = New-Password
+    $secure = ConvertTo-SecureString $pass -AsPlainText -Force
+    if ($existing) {
+      Set-LocalUser -Name $User -Password $secure -PasswordNeverExpires $true
+    } else {
+      New-LocalUser -Name $User -Password $secure -PasswordNeverExpires -UserMayNotChangePassword -AccountNeverExpires `
+        -FullName 'PixelGuard' -Description (T 'Compte de PixelGuard (photos du téléphone)' 'PixelGuard account (phone photos)') | Out-Null
+    }
   }
+  Enable-LocalUser -Name $User
   # Groupe Utilisateurs, quel que soit son nom dans la langue de Windows.
   try { Add-LocalGroupMember -SID 'S-1-5-32-545' -Member $User } catch { }
   # Sans -Force sur une clé existante : il effacerait les autres comptes cachés.
@@ -335,16 +350,26 @@ function Main {
   Get-NetFirewallRule -Group '@FirewallAPI.dll,-28502' | Where-Object { "$($_.Profile)" -like '*Private*' } | Enable-NetFirewallRule
   Set-PrivateNetwork
   Enable-Versions $dir
-  Update-DiskSource $dir
-  if (-not $existing) {
+  if (Get-ScheduledTask -TaskName $DiskTask -ErrorAction SilentlyContinue) {
+    # Déjà en place : mise à jour du script de la tâche, le disque choisi est gardé.
+    Install-DiskWatcher $dir
+  } else {
     Say ''
-    $a = Read-Host (T 'Option : copier aussi les photos sur un disque dur externe, toute seule, dès qu''il est branché ? (o/N)' `
-                      'Option: also copy the photos to an external hard drive, by itself, whenever it is plugged in? (y/N)')
-    if ($a -match '^[oOyY]') { Set-DiskSync $dir }
+    Say (T 'Option : copier les photos sur un disque dur externe, toutes seules, dès qu''il est branché. Tu choisiras le disque depuis le téléphone (Sur le PC › Disque dur). Rien n''y est jamais effacé ni remplacé.' `
+           'Option: copy the photos to an external hard drive by themselves whenever it is plugged in. You pick the drive from the phone (On the PC › Hard drive). Nothing on it is ever deleted or replaced.')
+    $a = Read-Host (T 'L''activer ? (O/n)' 'Turn it on? (Y/n)')
+    if ($a -notmatch '^[nN]') {
+      Install-DiskWatcher $dir
+      Say (T '  Activé.' '  On.') Green
+    }
   }
 
   Say ''
   Say ((T 'Prêt : les photos arriveront dans ' 'Ready: photos will arrive in ') + $dir) Green
+  if (-not $newCode) {
+    Say (T 'Mis à jour. Rien à refaire sur le téléphone : il garde son code.' 'Updated. Nothing to redo on the phone: it keeps its code.') Green
+    return
+  }
 
   # 4. Le code pour le téléphone.
   $ip = Get-LocalIp
@@ -358,17 +383,31 @@ function Main {
 
 # Le script de la tâche « PixelGuard disque dur », écrit dans %ProgramData%\PixelGuard.
 $DiskWorker = @'
-# PixelGuard : copie les photos du PC sur le disque dur externe quand il est branché.
-# Lancé toutes les 10 minutes par la tâche « PixelGuard disque dur ». Il copie seulement les
-# fichiers absents du disque : rien n'y est jamais effacé ni remplacé. Chaque fichier copié est
-# relu des deux côtés (MD5). Un bilan est laissé dans le dossier partagé, l'appli l'affiche.
+# PixelGuard : surveille les disques durs externes et y copie les photos du PC.
+# Lancé chaque minute par la tâche « PixelGuard disque dur ». À chaque passage, il :
+#   1. applique la demande du téléphone s'il y en a une (choisir un disque, arrêter) ;
+#   2. note les disques externes branchés, pour que le téléphone puisse en choisir un ;
+#   3. si un disque est choisi et branché, et que des dossiers du PC ont bougé, copie les fichiers
+#      absents du disque. Rien n'y est jamais effacé ni remplacé. Chaque copie est relue (MD5).
+# Tout ce qu'il sait va dans « .pixelguard-disque.json » à la racine du partage : l'appli l'affiche.
 $ErrorActionPreference = 'Stop'
 $here = Split-Path -Parent $MyInvocation.MyCommand.Path
-$cfg = Get-Content -LiteralPath (Join-Path $here 'disque.json') -Raw | ConvertFrom-Json
-$src = ([string]$cfg.source).TrimEnd('\')
+$cfgPath = Join-Path $here 'disque.json'
 $statePath = Join-Path $here 'etat.json'
+$utf8 = New-Object Text.UTF8Encoding $false
+function Now { (Get-Date).ToUniversalTime().ToString('o') }
+
+$cfg = Get-Content -LiteralPath $cfgPath -Raw | ConvertFrom-Json
+$src = ([string]$cfg.source).TrimEnd('\')
 $reportPath = Join-Path $src '.pixelguard-disque.json'
-$now = (Get-Date).ToUniversalTime().ToString('o')
+$requestPath = Join-Path $src '.pixelguard-disque-demande.json'
+
+function Save-Config($guid, $rel) {
+  $next = [ordered]@{ guid = [string]$guid; rel = [string]$rel; source = $src }
+  [IO.File]::WriteAllText($cfgPath, ($next | ConvertTo-Json), $utf8)
+  $script:cfg = [pscustomobject]$next
+  Remove-Item -LiteralPath $statePath -ErrorAction SilentlyContinue
+}
 
 $state = @{ present = $false; lastSync = '' }
 if (Test-Path -LiteralPath $statePath) {
@@ -378,91 +417,112 @@ if (Test-Path -LiteralPath $statePath) {
     $state.lastSync = [string]$s.lastSync
   } catch { }
 }
-
-function Save-State {
-  [IO.File]::WriteAllText($statePath, ($state | ConvertTo-Json -Compress), (New-Object Text.UTF8Encoding $false))
-}
+function Save-State { [IO.File]::WriteAllText($statePath, ($state | ConvertTo-Json -Compress), $utf8) }
 
 $old = $null
 if (Test-Path -LiteralPath $reportPath) {
   try { $old = [IO.File]::ReadAllText($reportPath) | ConvertFrom-Json } catch { }
 }
-
-# Le bilan suivant, en reprenant ce que le précédent savait.
-function New-Report {
-  [ordered]@{
-    version = 1
-    label = if ($old) { [string]$old.label } else { '' }
-    path = if ($old) { [string]$old.path } else { '' }
-    present = $false
-    lastSeen = if ($old) { [string]$old.lastSeen } else { '' }
-    lastSync = if ($old) { [string]$old.lastSync } else { '' }
-    copied = if ($old) { [int]$old.copied } else { 0 }
-    failed = if ($old -and $old.failed) { @($old.failed) } else { @() }
-    damaged = if ($old -and $old.damaged) { @($old.damaged) } else { @() }
-    missing = if ($old) { [int]$old.missing } else { 0 }
-    missingSample = if ($old -and $old.missingSample) { @($old.missingSample) } else { @() }
-    pcFolders = if ($old -and $old.pcFolders) { $old.pcFolders } else { @{} }
-    diskFolders = if ($old -and $old.diskFolders) { $old.diskFolders } else { @{} }
-  }
+function Keep($name, $default) {
+  if ($old -and $null -ne $old.$name) { return $old.$name }
+  return $default
 }
 
-function Write-Report($r) {
-  [IO.File]::WriteAllText($reportPath, ($r | ConvertTo-Json -Depth 5 -Compress), (New-Object Text.UTF8Encoding $false))
+# Le bilan, en reprenant ce que le précédent savait.
+$r = [ordered]@{
+  version = 2
+  watcher = $true
+  checkedAt = (Now)
+  configured = $false
+  label = [string](Keep 'label' '')
+  path = [string](Keep 'path' '')
+  present = $false
+  lastSeen = [string](Keep 'lastSeen' '')
+  lastSync = [string](Keep 'lastSync' '')
+  syncing = $false
+  phase = ''
+  todo = 0
+  verified = 0
+  copied = [int](Keep 'copied' 0)
+  failed = @(Keep 'failed' @())
+  damaged = @(Keep 'damaged' @())
+  missing = [int](Keep 'missing' 0)
+  missingSample = @(Keep 'missingSample' @())
+  pcFolders = (Keep 'pcFolders' @{})
+  diskFolders = (Keep 'diskFolders' @{})
+  drives = @()
+  error = ''
+  errorAt = ''
+  request = [string](Keep 'request' '')
+  requestAt = [string](Keep 'requestAt' '')
 }
+function Write-Report { [IO.File]::WriteAllText($reportPath, ($r | ConvertTo-Json -Depth 5 -Compress), $utf8) }
 
-# Le disque : le dossier marqué de notre identifiant, quelle que soit sa lettre aujourd'hui.
-$target = $null
-$label = ''
-foreach ($d in @(Get-PSDrive -PSProvider FileSystem -ErrorAction SilentlyContinue)) {
-  try {
-    $p = Join-Path $d.Root $cfg.rel
-    $m = Join-Path $p '.pixelguard-disque'
-    if ((Test-Path -LiteralPath $m) -and ((Get-Content -LiteralPath $m -Raw).Trim() -eq $cfg.guid)) {
-      $target = $p.TrimEnd('\')
-      $label = [string](Get-Volume -DriveLetter $d.Name -ErrorAction SilentlyContinue).FileSystemLabel
-      break
+# Les disques externes branchés (USB, carte SD), jamais le disque du système ni celui des photos.
+function Get-ExternalDrives {
+  $system = $env:SystemDrive.TrimEnd(':', '\')
+  $photos = (Split-Path -Qualifier $src).TrimEnd(':')
+  $out = @()
+  foreach ($v in @(Get-Volume -ErrorAction SilentlyContinue | Where-Object { $_.DriveLetter -and $_.Size -gt 0 })) {
+    $letter = [string]$v.DriveLetter
+    if ($letter -eq $system -or $letter -eq $photos) { continue }
+    $bus = ''
+    try { $bus = [string](Get-Partition -DriveLetter $letter -ErrorAction Stop | Get-Disk -ErrorAction Stop).BusType } catch { }
+    if ($v.DriveType -ne 'Removable' -and $bus -notin @('USB', 'SD', 'MMC')) { continue }
+    $folders = @(Get-ChildItem -LiteralPath "${letter}:\" -Directory -ErrorAction SilentlyContinue |
+      Where-Object { $_.Name -notin @('$RECYCLE.BIN', 'System Volume Information') -and -not ($_.Attributes -band [IO.FileAttributes]::Hidden) } |
+      Select-Object -First 40 | ForEach-Object { $_.Name })
+    $out += [ordered]@{
+      letter = $letter
+      label = [string]$v.FileSystemLabel
+      size = [int64]$v.Size
+      free = [int64]$v.SizeRemaining
+      folders = $folders
     }
-  } catch { }
-}
-
-if (-not $target) {
-  if ($state.present) {
-    $state.present = $false
-    Save-State
-    $r = New-Report
-    Write-Report $r
   }
-  return
+  $out
 }
 
-# Rien de neuf depuis la dernière copie (aucun dossier modifié) et le disque était déjà là : on
-# ne relit pas tout le disque toutes les 10 minutes.
-$last = [datetime]::MinValue
-if ($state.lastSync) { try { $last = [datetime]::Parse($state.lastSync).ToUniversalTime() } catch { } }
-$dirs = @(Get-Item -LiteralPath $src) + @(Get-ChildItem -LiteralPath $src -Directory -Recurse -Depth 2 -Force -ErrorAction SilentlyContinue)
-$newest = ($dirs | Measure-Object -Property LastWriteTimeUtc -Maximum).Maximum
-if ($state.present -and $newest -le $last) {
-  $r = New-Report
-  $r.present = $true
-  $r.lastSeen = $now
-  $r.path = $target
-  $r.label = $label
-  Write-Report $r
-  return
+# Un chemin de dossier venu du téléphone : relatif, sans « .. » ni caractère interdit.
+function Test-SafeFolder([string]$f) {
+  if (-not $f -or $f.Length -gt 200) { return $false }
+  if ($f -match '[:*?"<>|]' -or $f -match '(^|[\\/])\.\.([\\/]|$)' -or $f.StartsWith('\') -or $f.StartsWith('/')) { return $false }
+  return $true
 }
 
-# Copie seulement les fichiers absents du disque (/XC /XN /XO : jamais de remplacement), sans
-# les envois en cours (.part), les fichiers de l'appli ni le dossier _Doublons.
-$common = @('/E', '/FFT', '/XC', '/XN', '/XO', '/R:1', '/W:1', '/XJ', '/NJH', '/NJS', '/NDL', '/NC', '/NS', '/NP', '/FP',
-  '/XD', '_Doublons', '/XF', '*.part', '.pixelguard-*')
-
-function Get-Todo {
-  $log = Join-Path $here 'liste.log'
-  & robocopy.exe $src $target @common /L "/UNILOG:$log" | Out-Null
-  @(Get-Content -LiteralPath $log -Encoding Unicode -ErrorAction SilentlyContinue |
-    ForEach-Object { $_.Trim() } |
-    Where-Object { $_ -and (Test-Path -LiteralPath $_ -PathType Leaf) })
+# 1. La demande du téléphone.
+function Invoke-Request {
+  if (-not (Test-Path -LiteralPath $requestPath)) { return }
+  $req = $null
+  try { $req = [IO.File]::ReadAllText($requestPath) | ConvertFrom-Json } catch { }
+  Remove-Item -LiteralPath $requestPath -Force -ErrorAction SilentlyContinue
+  $r.requestAt = (Now)
+  if (-not $req) { $r.request = 'invalid'; return }
+  if ($req.action -eq 'stop') {
+    Save-Config '' ''
+    $r.request = 'stopped'
+    return
+  }
+  if ($req.action -ne 'set') { $r.request = 'invalid'; return }
+  $drive = @(Get-ExternalDrives) | Where-Object { $_.letter -eq [string]$req.letter } | Select-Object -First 1
+  if (-not $drive) { $r.request = 'no-drive'; return }
+  # La lettre a pu changer entre-temps : le nom du disque doit être le même.
+  if ([string]$req.label -ne [string]$drive.label) { $r.request = 'no-drive'; return }
+  $folder = ([string]$req.folder).Trim().Replace('/', '\').Trim('\')
+  if (-not (Test-SafeFolder $folder)) { $r.request = 'bad-folder'; return }
+  $target = Join-Path "$($drive.letter):\" $folder
+  New-Item -ItemType Directory -Force -Path $target | Out-Null
+  $marker = Join-Path $target '.pixelguard-disque'
+  if (Test-Path -LiteralPath $marker) {
+    $guid = (Get-Content -LiteralPath $marker -Raw).Trim()
+  } else {
+    $guid = [guid]::NewGuid().ToString()
+    Set-Content -LiteralPath $marker -Value $guid -Encoding ASCII
+    (Get-Item -LiteralPath $marker -Force).Attributes = 'Hidden'
+  }
+  Save-Config $guid $folder
+  $script:state = @{ present = $false; lastSync = '' }
+  $r.request = 'set'
 }
 
 function Get-Rel([string]$full, [string]$root) {
@@ -481,44 +541,126 @@ function Count-Folders([string]$root) {
   $map
 }
 
-$todo = Get-Todo
-$copied = 0
-$failed = @()
-$damaged = @()
-if ($todo.Count) {
-  & robocopy.exe $src $target @common "/UNILOG:$(Join-Path $here 'copie.log')" | Out-Null
-  foreach ($f in $todo) {
-    $rel = Get-Rel $f $src
-    $dst = Join-Path $target ($rel.Replace('/', '\'))
-    if (-not (Test-Path -LiteralPath $dst -PathType Leaf)) { $failed += $rel; continue }
-    if ((Get-FileHash -LiteralPath $f -Algorithm MD5).Hash -ne (Get-FileHash -LiteralPath $dst -Algorithm MD5).Hash) {
-      $damaged += $rel
-    } else {
-      $copied++
+# Copie seulement les fichiers absents du disque (/XC /XN /XO : jamais de remplacement), sans
+# les envois en cours (.part), les fichiers de l'appli ni le dossier _Doublons.
+$common = @('/E', '/FFT', '/XC', '/XN', '/XO', '/R:1', '/W:1', '/XJ', '/NJH', '/NJS', '/NDL', '/NC', '/NS', '/NP', '/FP',
+  '/XD', '_Doublons', '/XF', '*.part', '.pixelguard*')
+
+function Get-Todo([string]$target) {
+  $log = Join-Path $here 'liste.log'
+  & robocopy.exe $src $target @common /L "/UNILOG:$log" | Out-Null
+  @(Get-Content -LiteralPath $log -Encoding Unicode -ErrorAction SilentlyContinue |
+    ForEach-Object { $_.Trim() } |
+    Where-Object { $_ -and (Test-Path -LiteralPath $_ -PathType Leaf) })
+}
+
+function Invoke-Sync {
+  if (-not $cfg.guid) { return }
+  $r.configured = $true
+  # Le disque : le dossier marqué de notre identifiant, quelle que soit sa lettre aujourd'hui.
+  $target = $null
+  foreach ($d in @(Get-PSDrive -PSProvider FileSystem -ErrorAction SilentlyContinue)) {
+    try {
+      $p = Join-Path $d.Root $cfg.rel
+      $m = Join-Path $p '.pixelguard-disque'
+      if ((Test-Path -LiteralPath $m) -and ((Get-Content -LiteralPath $m -Raw).Trim() -eq $cfg.guid)) {
+        $target = $p.TrimEnd('\')
+        $r.label = [string](Get-Volume -DriveLetter $d.Name -ErrorAction SilentlyContinue).FileSystemLabel
+        break
+      }
+    } catch { }
+  }
+  if (-not $target) {
+    $state.present = $false
+    Save-State
+    return
+  }
+  $r.present = $true
+  $r.path = $target
+  $r.lastSeen = (Now)
+
+  # Rien de neuf depuis la dernière copie (aucun dossier modifié) et le disque était déjà là : on
+  # ne relit pas tout le disque à chaque passage.
+  $last = [datetime]::MinValue
+  if ($state.lastSync) { try { $last = [datetime]::Parse($state.lastSync).ToUniversalTime() } catch { } }
+  $dirs = @(Get-Item -LiteralPath $src) + @(Get-ChildItem -LiteralPath $src -Directory -Recurse -Depth 3 -Force -ErrorAction SilentlyContinue)
+  $newest = ($dirs | Measure-Object -Property LastWriteTimeUtc -Maximum).Maximum
+  if ($state.present -and $newest -le $last) { return }
+  $state.present = $true
+
+  $todo = Get-Todo $target
+  # Le téléphone voit tout de suite que la copie a commencé, et combien il y a de fichiers.
+  $r.syncing = $true
+  $r.phase = 'copy'
+  $r.todo = $todo.Count
+  $r.verified = 0
+  Write-Report
+  $copied = 0
+  $failed = @()
+  $damaged = @()
+  if ($todo.Count) {
+    # robocopy tourne à part : toutes les 15 s, le nombre de fichiers déjà copiés va dans le bilan.
+    $log = Join-Path $here 'copie.log'
+    Remove-Item -LiteralPath $log -ErrorAction SilentlyContinue
+    $rcArgs = @("""$src""", """$target""") + $common + @("""/UNILOG:$log""")
+    $proc = Start-Process -FilePath 'robocopy.exe' -ArgumentList $rcArgs -NoNewWindow -PassThru
+    $r.phase = 'copy'
+    while (-not $proc.HasExited) {
+      Start-Sleep -Seconds 15
+      try {
+        $n = @(Get-Content -LiteralPath $log -Encoding Unicode -ErrorAction Stop | Where-Object { $_.Trim() }).Count
+        $r.verified = [Math]::Min($n, $todo.Count)
+        $r.checkedAt = (Now)
+        Write-Report
+      } catch { }
+    }
+    $r.phase = 'verify'
+    $r.verified = 0
+    Write-Report
+    $i = 0
+    foreach ($f in $todo) {
+      $rel = Get-Rel $f $src
+      $dst = Join-Path $target ($rel.Replace('/', '\'))
+      if (-not (Test-Path -LiteralPath $dst -PathType Leaf)) {
+        $failed += $rel
+      } elseif ((Get-FileHash -LiteralPath $f -Algorithm MD5).Hash -ne (Get-FileHash -LiteralPath $dst -Algorithm MD5).Hash) {
+        $damaged += $rel
+      } else {
+        $copied++
+      }
+      $i++
+      if ($i % 100 -eq 0) { $r.verified = $i; $r.checkedAt = (Now); Write-Report }
     }
   }
+  $left = @(Get-Todo $target)
+  $r.syncing = $false
+  $r.phase = ''
+  $r.todo = 0
+  $r.verified = $todo.Count
+  $r.lastSync = (Now)
+  $r.copied = $copied
+  $r.failed = @($failed | Select-Object -First 200)
+  $r.damaged = @($damaged | Select-Object -First 200)
+  $r.missing = $left.Count
+  $r.missingSample = @($left | Select-Object -First 200 | ForEach-Object { Get-Rel $_ $src })
+  $r.pcFolders = Count-Folders $src
+  $r.diskFolders = Count-Folders $target
+  $state.lastSync = $r.lastSync
+  Save-State
 }
-$left = @(Get-Todo)
 
-$r = New-Report
-$r.present = $true
-$r.lastSeen = $now
-$r.path = $target
-$r.label = $label
-$r.lastSync = $now
-$r.copied = $copied
-$r.failed = @($failed | Select-Object -First 200)
-$r.damaged = @($damaged | Select-Object -First 200)
-$r.missing = $left.Count
-$r.missingSample = @($left | Select-Object -First 200 | ForEach-Object { Get-Rel $_ $src })
-$r.pcFolders = Count-Folders $src
-$r.diskFolders = Count-Folders $target
-Write-Report $r
-
-$state.present = $true
-$state.lastSync = $now
-Save-State
-
+try {
+  Invoke-Request
+  $r.drives = @(Get-ExternalDrives)
+  Invoke-Sync
+} catch {
+  $r.syncing = $false
+  $r.error = $_.Exception.Message
+  $r.errorAt = (Now)
+}
+$r.configured = [bool]$cfg.guid
+$r.checkedAt = (Now)
+Write-Report
 '@
 
 $Page = @'

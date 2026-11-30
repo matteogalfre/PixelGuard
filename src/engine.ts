@@ -1,4 +1,5 @@
 import {
+  addPresent,
   addToFolder,
   canRelocate,
   movedTo,
@@ -243,11 +244,37 @@ async function compareWithPc(opts: Selection, onDetail: (d: string) => void): Pr
   const states = new Map<string, FolderState>();
   const all = [...dirs];
   let listed = 0;
+  // Les sous-dossiers des mois (« 2026 Novembre/La Réunion ») : ce qu'on y a rangé à la main
+  // compte comme déjà sur le PC. Trois niveaux au plus, sans « _Doublons » ni dossiers cachés.
+  const targetDirs = new Set(targets.map((f) => joinPath(pc.folder, f)));
+  const subQueue: { root: string; sub: string; depth: number }[] = [];
+  const subFiles: { root: string; f: { name: string; size: number; sub: string } }[] = [];
+  const keepDir = (name: string) => !name.startsWith('.') && !/^_doublons$/i.test(name);
   await pool(all, 4, async (d) => {
     const entries = await again(() => Pg.list(d));
     states.set(d, folderState(entries.filter((e) => !e.dir)));
+    if (targetDirs.has(d)) {
+      for (const e of entries) if (e.dir && keepDir(e.name)) subQueue.push({ root: d, sub: e.name, depth: 1 });
+    }
     onDetail(`${++listed} / ${all.length}`);
   });
+  while (subQueue.length && !stopRequested) {
+    const batch = subQueue.splice(0, subQueue.length);
+    await pool(batch, 4, async ({ root, sub, depth }) => {
+      const entries = await again(() => Pg.list(joinPath(root, sub)));
+      for (const e of entries) {
+        if (e.dir) {
+          if (depth < 3 && keepDir(e.name)) subQueue.push({ root, sub: joinPath(sub, e.name), depth: depth + 1 });
+        } else if (!e.name.toLowerCase().endsWith('.part')) {
+          subFiles.push({ root, f: { name: e.name, size: e.size, sub } });
+        }
+      }
+    });
+  }
+  for (const { root, f } of subFiles) {
+    const st = states.get(root);
+    if (st) addPresent(st, f);
+  }
   const before = new Map<string, number>();
   for (const f of targets) before.set(joinPath(pc.folder, f), states.get(joinPath(pc.folder, f))?.names.size ?? 0);
 
@@ -304,7 +331,7 @@ async function compareWithPc(opts: Selection, onDetail: (d: string) => void): Pr
     const f = folderFor(m, opts.sorting, lang);
     const same = states.get(joinPath(pc.folder, f))?.byKey.get(variantKeyOf(sanitizeSegment(m.name)));
     if (same && !same.some((x) => x.size === m.size)) {
-      for (const x of same) recheck.push({ f: x, path: joinPath(pc.folder, f, x.name) });
+      for (const x of same) recheck.push({ f: x, path: joinPath(pc.folder, f, x.sub ?? '', x.name) });
     }
   }
   if (recheck.length) {

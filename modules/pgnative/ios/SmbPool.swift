@@ -190,6 +190,7 @@ final class SmbPool {
     case Int(PGS_TRANSFER): return PgError("TRANSFER", msg.isEmpty ? "Erreur de transfert" : msg)
     case Int(PGS_EXISTS): return PgError("EXISTS", "Déjà sur le PC sous ce nom")
     case Int(PGS_CANCELLED): return PgError("CANCELLED", "Arrêté")
+    case Int(PGS_TOO_BIG): return PgError("TOO_BIG", msg.isEmpty ? "Trop lourd" : msg)
     case Int(PGS_NOT_ENCRYPTED):
       return PgError("NOT_ENCRYPTED", "Ce PC n'a pas accepté le chiffrement : rien n'a été envoyé. Chez toi, tu peux couper le chiffrement dans les réglages de ce PC.")
     case Int(PGS_BUSY):
@@ -503,6 +504,39 @@ final class SmbPool {
       }
       if rc != Int(PGS_OK) { throw Self.error(rc, err) }
       return got
+    }
+  }
+
+  /**
+   * Copie la copie du PC dans le fichier local `local` pour un aperçu : même contrôle de taille et
+   * même Arrêter que download, sans progression. Absente : NOT_FOUND. En cas d'échec ou d'arrêt,
+   * le fichier local est effacé par PgSmb.c.
+   */
+  func fetch(_ path: String, to local: URL, _ expected: Int64, cancelled: Flag) throws {
+    try with { c in
+      var got: Int64 = 0
+      let err = CErr()
+      let rc = withExtendedLifetime(cancelled) {
+        code(pgs_download(c, path, local.path, expected, nil, flagCancelled, Unmanaged.passUnretained(cancelled).toOpaque(),
+                          &got, err.p, CErr.size))
+      }
+      if rc == Int(PGS_NOT_FOUND) { throw PgError("NOT_FOUND", err.text) }
+      if rc != Int(PGS_OK) { throw Self.error(rc, err) }
+    }
+  }
+
+  /**
+   * Crée ou remplace un petit fichier du partage (1 Mo au plus, sinon TOO_BIG), dossiers parents
+   * créés : une demande déposée pour une tâche du PC.
+   */
+  func writeSmall(_ path: String, _ data: Data) throws {
+    if data.count > Int(PGS_WRITE_MAX) { throw PgError("TOO_BIG", "Trop lourd (1 Mo au plus)") }
+    try with { c in
+      let err = CErr()
+      let rc = data.withUnsafeBytes { b in
+        code(pgs_write_small(c, path, b.bindMemory(to: UInt8.self).baseAddress, b.count, err.p, CErr.size))
+      }
+      if rc != Int(PGS_OK) { throw Self.error(rc, err) }
     }
   }
 }

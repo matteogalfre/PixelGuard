@@ -1,12 +1,30 @@
-// Le bilan de la synchro du disque dur externe, tel que la tâche du PC l'écrit. Sans dépendance.
+// Le bilan de la synchro du disque dur externe, tel que la tâche du PC l'écrit, et la demande que
+// le téléphone lui dépose. Sans dépendance.
+
+/** Un disque externe branché sur le PC (USB, carte SD). */
+export type ExternalDrive = { letter: string; label: string; size: number; free: number; folders: string[] };
+
+/** Ce que la tâche a fait de la dernière demande du téléphone. */
+export type RequestOutcome = '' | 'set' | 'stopped' | 'no-drive' | 'bad-folder' | 'invalid';
 
 /** Le bilan que la tâche « PixelGuard disque dur » laisse sur le PC (voir PixelGuard-PC.cmd). */
 export type DiskReport = {
+  /** La surveillance tourne (version 2 du script) : le disque se règle depuis le téléphone. */
+  watcher: boolean;
+  /** Dernier passage de la tâche (toutes les 2 minutes quand le PC est allumé). */
+  checkedAt: string;
+  /** Un disque est choisi. */
+  configured: boolean;
   label: string;
   path: string;
   present: boolean;
   lastSeen: string;
   lastSync: string;
+  /** Copie en cours : `verified` fichiers copiés (phase « copy ») puis relus (« verify ») sur `todo`. */
+  syncing: boolean;
+  phase: '' | 'copy' | 'verify';
+  todo: number;
+  verified: number;
   copied: number;
   failed: string[];
   damaged: string[];
@@ -14,23 +32,52 @@ export type DiskReport = {
   missingSample: string[];
   pcFolders: Record<string, number>;
   diskFolders: Record<string, number>;
+  drives: ExternalDrive[];
+  error: string;
+  errorAt: string;
+  request: RequestOutcome;
+  requestAt: string;
 };
 
 export const DISK_REPORT = '.pixelguard-disque.json';
+export const DISK_REQUEST = '.pixelguard-disque-demande.json';
+
+const OUTCOMES: RequestOutcome[] = ['set', 'stopped', 'no-drive', 'bad-folder', 'invalid'];
 
 export function parseDiskReport(text: string): DiskReport | null {
   try {
     const j = JSON.parse(text);
-    if (!j || typeof j !== 'object' || j.version !== 1) return null;
+    if (!j || typeof j !== 'object' || (j.version !== 1 && j.version !== 2)) return null;
     const arr = (v: unknown) => (Array.isArray(v) ? v.map(String) : []);
     const map = (v: unknown) =>
       v && typeof v === 'object' ? Object.fromEntries(Object.entries(v).map(([k, n]) => [k, Number(n) || 0])) : {};
+    const drives: ExternalDrive[] = Array.isArray(j.drives)
+      ? j.drives
+          .filter((d: unknown) => d && typeof d === 'object')
+          .map((d: Record<string, unknown>) => ({
+            letter: String(d.letter ?? ''),
+            label: String(d.label ?? ''),
+            size: Number(d.size) || 0,
+            free: Number(d.free) || 0,
+            folders: arr(d.folders),
+          }))
+          .filter((d: ExternalDrive) => /^[A-Z]$/i.test(d.letter))
+      : [];
+    const request = String(j.request ?? '') as RequestOutcome;
     return {
+      watcher: j.version === 2 && !!j.watcher,
+      checkedAt: String(j.checkedAt ?? ''),
+      // Version 1 : un bilan n'existait que si un disque était choisi.
+      configured: j.version === 1 ? true : !!j.configured,
       label: String(j.label ?? ''),
       path: String(j.path ?? ''),
       present: !!j.present,
       lastSeen: String(j.lastSeen ?? ''),
       lastSync: String(j.lastSync ?? ''),
+      syncing: !!j.syncing,
+      phase: j.phase === 'copy' || j.phase === 'verify' ? j.phase : '',
+      todo: Number(j.todo) || 0,
+      verified: Number(j.verified) || 0,
       copied: Number(j.copied) || 0,
       failed: arr(j.failed),
       damaged: arr(j.damaged),
@@ -38,8 +85,31 @@ export function parseDiskReport(text: string): DiskReport | null {
       missingSample: arr(j.missingSample),
       pcFolders: map(j.pcFolders),
       diskFolders: map(j.diskFolders),
+      drives,
+      error: String(j.error ?? ''),
+      errorAt: String(j.errorAt ?? ''),
+      request: OUTCOMES.includes(request) ? request : '',
+      requestAt: String(j.requestAt ?? ''),
     };
   } catch {
     return null;
   }
+}
+
+/** Le sous-dossier choisi sur le disque : relatif, sans « .. » ni caractère interdit (le PC revérifie). */
+export function cleanDiskFolder(input: string): string | null {
+  const f = input.trim().replace(/\\/g, '/').replace(/^\/+|\/+$/g, '');
+  if (!f || f.length > 200 || /[:*?"<>|]/.test(f) || f.split('/').some((p) => p === '..' || p === '.' || !p.trim())) return null;
+  return f;
+}
+
+/** La demande que le téléphone dépose pour la tâche du PC. */
+export function diskRequest(r: { action: 'stop' } | { action: 'set'; letter: string; label: string; folder: string }): string {
+  return JSON.stringify({ ...r, at: new Date().toISOString() });
+}
+
+/** La tâche ne passe plus (PC éteint, tâche arrêtée) : son dernier passage date de plus de 10 min (elle passe chaque minute). */
+export function watcherStale(report: DiskReport, now = Date.now()): boolean {
+  const at = Date.parse(report.checkedAt);
+  return !at || now - at > 10 * 60_000;
 }

@@ -1,7 +1,7 @@
 // Le cœur SMB de PixelGuard sur iPhone, en C au-dessus de libsmb2 : le même travail que
 // SmbCore.java côté Android (envoi en flux continu, reprise d'un « .part », renommage sans
 // écraser, MD5 relu, liste des partages, nom NetBIOS, lecture partielle, déplacement et retour
-// d'un fichier vers le téléphone). Testable sur le Mac sans iPhone.
+// d'un fichier vers le téléphone, petit fichier déposé pour le PC). Testable sur le Mac sans iPhone.
 #ifndef PG_SMB_H
 #define PG_SMB_H
 
@@ -29,6 +29,7 @@ enum {
   PGS_NOT_ENCRYPTED = 10, // chiffrement exigé, mais le PC ne sait pas (SMB 2) ou refuse
   PGS_PC_CHANGED = 11,    // le PC annonce un autre nom que celui appairé : rien n'a été envoyé
   PGS_BUSY = 12,          // le PC garde le « .part » ouvert (autre appareil, ou envoi coupé à l'instant)
+  PGS_TOO_BIG = 13,       // plus que ce qu'accepte pgs_write_small
 };
 
 /** Chiffrement demandé à pgs_connect2. */
@@ -151,6 +152,17 @@ int pgs_move(pgs_conn *c, const char *from, const char *to, char *err, size_t er
 int pgs_download(pgs_conn *c, const char *path, const char *local, int64_t expected,
                  void (*progress)(void *, int64_t), int (*cancelled)(void *), void *ctx, int64_t *got,
                  char *err, size_t errlen);
+
+/** Au plus 1 Mo par pgs_write_small. */
+enum { PGS_WRITE_MAX = 1 << 20 };
+
+/**
+ * Crée ou remplace `path` avec les `len` octets de `data` (une demande lue par une tâche du PC),
+ * dossiers parents créés au besoin. Pas de « .part » : c'est petit. Au-delà de PGS_WRITE_MAX,
+ * PGS_TOO_BIG et rien n'est touché sur le PC. Un fichier à moitié écrit est effacé, pour que le
+ * PC ne lise jamais une demande tronquée.
+ */
+int pgs_write_small(pgs_conn *c, const char *path, const uint8_t *data, size_t len, char *err, size_t errlen);
 
 /** Requête NetBIOS « node status » (50 octets) : le PC répond avec son nom. */
 size_t pgs_nbstat_query(uint8_t buf[50], uint16_t txid);

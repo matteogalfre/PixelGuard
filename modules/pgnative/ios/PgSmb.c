@@ -1063,6 +1063,65 @@ int pgs_download(pgs_conn *c, const char *path, const char *local, int64_t expec
   return result;
 }
 
+// ------------------------------------------------------------------ Petit fichier pour le PC
+
+int pgs_write_small(pgs_conn *c, const char *path, const uint8_t *data, size_t len, char *err, size_t errlen) {
+  if (len > PGS_WRITE_MAX) {
+    seterr(err, errlen, "Trop lourd (%zu octets, 1 Mo au plus)", len);
+    return PGS_TOO_BIG;
+  }
+  if (!pgs_alive(c)) return fail(c, -ENOTCONN, err, errlen);
+  char *p = norm(path);
+  if (p == NULL) return fail(c, -ENOMEM, err, errlen);
+  if (*p == 0) {
+    free(p);
+    seterr(err, errlen, "Chemin vide");
+    return PGS_SMB;
+  }
+  int result = PGS_OK;
+  char *slash = strrchr(p, '\\');
+  if (slash != NULL) {
+    *slash = 0;
+    result = pgs_mkdirs(c, p, err, errlen);
+    *slash = '\\';
+  }
+  if (result != PGS_OK) {
+    free(p);
+    return result;
+  }
+  clear_status(c);
+  // O_TRUNC : un fichier déjà là est remplacé (vidé puis réécrit).
+  struct smb2fh *fh = smb2_open(c->smb2, p, O_WRONLY | O_CREAT | O_TRUNC);
+  if (fh == NULL) {
+    result = fail(c, -EIO, err, errlen);
+    free(p);
+    return result;
+  }
+  // libsmb2 écrit moins d'un coup si le PC l'impose (max_write, crédits) : on boucle.
+  size_t done = 0;
+  while (done < len) {
+    int n = smb2_pwrite(c->smb2, fh, data + done, (uint32_t)(len - done), (uint64_t)done);
+    if (n < 0) {
+      result = fail(c, n, err, errlen);
+      break;
+    }
+    if (n == 0) {
+      seterr(err, errlen, "Écriture incomplète sur le PC (%zu sur %zu octets)", done, len);
+      result = PGS_TRANSFER;
+      break;
+    }
+    done += (size_t)n;
+  }
+  if (c->smb2 != NULL && sock_ok(c->smb2)) {
+    int rc = smb2_close(c->smb2, fh);
+    if (rc < 0 && result == PGS_OK) result = fail(c, rc, err, errlen);
+  }
+  // Jamais de demande tronquée laissée au PC (si la connexion tient encore pour l'effacer).
+  if (result != PGS_OK && c->smb2 != NULL && sock_ok(c->smb2)) smb2_unlink(c->smb2, p);
+  free(p);
+  return result;
+}
+
 // ------------------------------------------------------------------ Nom NetBIOS (UDP 137)
 
 size_t pgs_nbstat_query(uint8_t b[50], uint16_t txid) {

@@ -1,3 +1,4 @@
+import AVFoundation
 import ExpoModulesCore
 import Photos
 import UIKit
@@ -158,6 +159,23 @@ public final class PgNativeModule: Module {
 
     AsyncFunction("download") { (remotePath: String, size: Double, name: String, video: Bool, transferId: String, promise: Promise) in
       self.run(promise) { try self.download(remotePath, Self.bytes(size), name, video, transferId) }
+    }
+
+    // Un fichier du PC en grand dans l'appli : la photo telle quelle, ou une image d'une vidéo.
+    AsyncFunction("previewFile") { (path: String, size: Double, video: Bool, promise: Promise) in
+      self.run(promise) { try self.previewFile(path, size, video) }
+    }
+
+    // Dépose un petit fichier (1 Mo au plus) sur le partage : une demande lue par une tâche du PC.
+    AsyncFunction("writeRemote") { (path: String, base64: String, promise: Promise) in
+      self.run(promise) {
+        guard let data = Data(base64Encoded: base64, options: .ignoreUnknownCharacters) else {
+          throw PgError("ERROR", "Contenu illisible (base64 attendu)")
+        }
+        if data.count > 1 << 20 { throw PgError("TOO_BIG", "Trop lourd") }
+        try self.smb.writeSmall(path, data)
+        return true
+      }
     }
 
     Function("cancel") { self.cancelled.set(true) }
@@ -341,6 +359,70 @@ public final class PgNativeModule: Module {
   private static func localName(_ name: String) -> String {
     let safe = String(name.map { "/\\:".contains($0) ? "_" : $0 }).trimmingCharacters(in: .whitespaces)
     return safe.isEmpty || safe == "." || safe == ".." ? "fichier" : safe
+  }
+
+  /**
+   * Un fichier du PC en grand dans l'appli : copié dans le cache `pg-preview`, vidé avant chaque
+   * aperçu pour n'en garder qu'un. Une photo garde son extension (HEIC, JPG, PNG...). Une vidéo
+   * donne une image JPEG tirée vers 1 s, puis la vidéo est effacée.
+   */
+  private func previewFile(_ path: String, _ size: Double, _ video: Bool) throws -> [String: Any] {
+    if size > Double(300 << 20) { throw PgError("TOO_BIG", "Trop lourd pour un aperçu") }
+    if cancelled.get() { throw PgError("CANCELLED", "Arrêté") }
+    let fm = FileManager.default
+    let dir = fm.urls(for: .cachesDirectory, in: .userDomainMask)[0].appendingPathComponent("pg-preview", isDirectory: true)
+    try? fm.removeItem(at: dir)
+    try fm.createDirectory(at: dir, withIntermediateDirectories: true)
+    // Un nom neuf à chaque aperçu : l'affichage ne ressert pas l'image précédente de son cache.
+    let stamp = Int64(Date().timeIntervalSince1970 * 1000)
+    let ext = Self.previewExtension(path)
+    let file = dir.appendingPathComponent("apercu-\(stamp)\(ext.isEmpty ? "" : ".\(ext)")")
+    try smb.fetch(path, to: file, Self.bytes(size), cancelled: cancelled)
+    if !video { return ["uri": file.absoluteString] }
+    defer { try? fm.removeItem(at: file) }
+    let frame = dir.appendingPathComponent("apercu-\(stamp).jpg")
+    try Self.videoFrame(file, to: frame)
+    return ["uri": frame.absoluteString]
+  }
+
+  /** L'extension du fichier du PC, telle quelle, si elle est courte et sans caractère spécial. */
+  private static func previewExtension(_ path: String) -> String {
+    let name = path.split(whereSeparator: { $0 == "/" || $0 == "\\" }).last.map(String.init) ?? ""
+    guard let dot = name.lastIndex(of: "."), dot != name.startIndex else { return "" }
+    let ext = name[name.index(after: dot)...]
+    return ext.count <= 5 && ext.allSatisfy({ $0.isASCII && ($0.isLetter || $0.isNumber) }) ? String(ext) : ""
+  }
+
+  private final class FrameBox {
+    var image: CGImage?
+  }
+
+  /**
+   * Une image de la vidéo vers 1 s (à 0 si elle est plus courte ou si 1 s ne donne rien), tournée
+   * comme à la lecture, écrite en JPEG. Jamais sur le fil principal : on attend AVFoundation.
+   */
+  private static func videoFrame(_ video: URL, to jpeg: URL) throws {
+    let failed = PgError("PREVIEW", "Impossible de tirer une image de cette vidéo")
+    let generator = AVAssetImageGenerator(asset: AVURLAsset(url: video))
+    generator.appliesPreferredTrackTransform = true
+    var found: CGImage?
+    for seconds in [1.0, 0.0] {
+      let box = FrameBox()
+      let done = DispatchSemaphore(value: 0)
+      generator.generateCGImageAsynchronously(for: CMTime(seconds: seconds, preferredTimescale: 600)) { cg, _, _ in
+        box.image = cg
+        done.signal()
+      }
+      done.wait()
+      found = box.image
+      if found != nil { break }
+    }
+    guard let cg = found, let data = UIImage(cgImage: cg).jpegData(compressionQuality: 0.88) else { throw failed }
+    do {
+      try data.write(to: jpeg, options: .atomic)
+    } catch {
+      throw failed
+    }
   }
 
   private func speedTest(_ dir: String, _ megabytes: Int) throws -> [String: Any] {

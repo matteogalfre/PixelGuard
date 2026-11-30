@@ -12,7 +12,7 @@ Pod::Spec.new do |s|
   s.static_framework = true
 
   s.dependency 'ExpoModulesCore'
-  s.frameworks = 'Photos', 'CryptoKit'
+  s.frameworks = 'Photos', 'CryptoKit', 'AVFoundation'
 
   # libsmb2 (LGPL-2.1+) est compilé avec le module : seuls PgSmb.h et PgHttp.h sont visibles du Swift.
   s.source_files = '*.{h,c,swift}', 'libsmb2/lib/*.{c,h}', 'libsmb2/include/*.h', 'libsmb2/include/apple/*.h', 'libsmb2/include/smb2/*.h'

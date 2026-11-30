@@ -86,6 +86,13 @@ export type PgApi = {
    * iPhone : Photos). Progression par onProgress avec `transferId`. Renvoie l'uri du nouveau média.
    */
   download(remotePath: string, size: number, name: string, video: boolean, transferId: string): Promise<{ uri: string }>;
+  /**
+   * Un fichier du PC à montrer en grand : copié dans le cache de l'appli (un seul à la fois).
+   * Vidéo : une image tirée vers 1 s. TOO_BIG au-delà de 300 Mo.
+   */
+  previewFile(path: string, size: number, video: boolean): Promise<{ uri: string }>;
+  /** Écrit ou remplace un petit fichier (1 Mo au plus, en base64) sur le partage. */
+  writeRemote(path: string, base64: string): Promise<boolean>;
   cancel(): void;
   resetCancel(): void;
   holdWifi(on: boolean): void;

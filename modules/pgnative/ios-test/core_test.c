@@ -532,6 +532,30 @@ int main(int argc, char **argv) {
     int e = pgs_download(c, "Tel/nope.jpg", lp, 5, NULL, NULL, NULL, &got, err, sizeof(err));
     printf("download absent : %s (%s), connexion %s\n", e == PGS_NOT_FOUND ? "NOT_FOUND" : "??", err, pgs_alive(c) ? "ok" : "PERDUE");
   }
+
+  // Petit fichier déposé pour le PC : dossiers créés, relu identique, remplacé, 1 Mo pile, refus au-delà.
+  {
+    const char *req = "Tel/Demandes/2026/demande.json";
+    int neuf = !exists("Tel/Demandes");
+    // 300 Ko : plusieurs écritures si le PC limite leur taille.
+    int a = pgs_write_small(c, req, data + 5, 300000, err, sizeof(err));
+    uint8_t *rb = malloc(PGS_READ_MAX);
+    int g = -1;
+    pgs_read_remote(c, req, 0, PGS_READ_MAX, rb, &g, err, sizeof(err));
+    int relu = g == 300000 && memcmp(rb, data + 5, 300000) == 0;
+    printf("writeRemote : rc=%d, dossiers créés=%s, identique sur le disque=%d, relu=%s\n", a,
+           neuf && exists("Tel/Demandes/2026") ? "ok" : "FAUX", same_on_disk(req, data + 5, 300000), relu ? "ok" : "FAUX");
+    // Plus court que l'ancien : rien ne doit rester de la fin du premier.
+    int b = pgs_write_small(c, req, data + 900, 1000, err, sizeof(err));
+    int d = pgs_write_small(c, "Tel/Demandes/max.bin", data, PGS_WRITE_MAX, err, sizeof(err));
+    char tb[256] = "";
+    int e = pgs_write_small(c, "Tel/Demandes/Trop/gros.bin", data, PGS_WRITE_MAX + 1, tb, sizeof(tb));
+    printf("writeRemote remplacé : rc=%d, taille=%lld (1000 attendus), identique=%d ; 1 Mo pile : rc=%d identique=%d ; "
+           "1 Mo + 1 : %s (%s), rien créé=%d, connexion %s\n",
+           b, disk_size(req), same_on_disk(req, data + 900, 1000), d, same_on_disk("Tel/Demandes/max.bin", data, PGS_WRITE_MAX),
+           e == PGS_TOO_BIG ? "TOO_BIG" : "??", tb, !exists("Tel/Demandes/Trop"), pgs_alive(c) ? "ok" : "PERDUE");
+    free(rb);
+  }
   pgs_close(c);
 
   // Trois connexions, trois envois à la fois (comme l'appli).

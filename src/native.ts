@@ -119,6 +119,8 @@ function demo(): PgApi {
       }
       return { uri: `demo://${name}` };
     },
+    async previewFile() { await wait(300); return { uri: '' }; },
+    async writeRemote(path, b64) { texts.set(`remote:${path}`, b64); return true; },
     cancel() { stop = true; },
     resetCancel() { stop = false; },
     holdWifi() {},
@@ -171,6 +173,8 @@ export function errorMessage(e: unknown): string {
       return t.err.connection;
     case 'BUSY':
       return t.err.busy;
+    case 'TOO_BIG':
+      return t.err.tooBig;
     case 'CHANGED':
       return t.err.changed;
     case 'NO_WIFI':

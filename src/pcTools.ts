@@ -2,8 +2,8 @@
 // du disque dur externe, carte des mois, et photos ramenées sur le téléphone.
 
 import { connect } from './engine';
-import { DISK_REPORT, parseDiskReport, type DiskReport } from './diskReport';
-import { fromBase64, takenFromHead, thumbnailFromHead, toBase64, utf8 } from './exif';
+import { DISK_REPORT, DISK_REQUEST, diskRequest, parseDiskReport, type DiskReport } from './diskReport';
+import { fromBase64, takenFromHead, thumbnailFromHead, toBase64, utf8, utf8Encode } from './exif';
 import { forgetGallery, galleryMedia } from './gallery';
 import {
   folderFor,
@@ -303,14 +303,28 @@ export async function checkCopies(opts: {
 
 let lastReport: { pcId: string; at: number; report: DiskReport | null } | null = null;
 
-/** Le bilan du disque dur, ou null si la synchro n'est pas réglée sur ce PC (gardé 1 min). */
-export async function readDiskReport(pc: PcSettings, password: string): Promise<DiskReport | null> {
-  if (lastReport && lastReport.pcId === pc.id && Date.now() - lastReport.at < 60_000) return lastReport.report;
+/**
+ * Le bilan du disque dur, ou null si la surveillance n'est pas installée sur ce PC. Gardé 1 min,
+ * sauf `fresh` (l'écran du disque le relit pendant une copie ou après une demande).
+ */
+export async function readDiskReport(pc: PcSettings, password: string, fresh = false): Promise<DiskReport | null> {
+  if (!fresh && lastReport && lastReport.pcId === pc.id && Date.now() - lastReport.at < 60_000) return lastReport.report;
   await connect(pc, password);
   const b64 = await readRemote(DISK_REPORT, 0, 1 << 20);
   const report = b64 ? parseDiskReport(utf8(fromBase64(b64))) : null;
   lastReport = { pcId: pc.id, at: Date.now(), report };
   return report;
+}
+
+/** Dépose une demande pour la tâche du PC : copier sur ce disque, dans ce dossier, ou arrêter. */
+export async function requestDisk(
+  pc: PcSettings,
+  password: string,
+  r: Parameters<typeof diskRequest>[0],
+): Promise<void> {
+  await connect(pc, password);
+  await again(() => Pg.writeRemote(DISK_REQUEST, toBase64(utf8Encode(diskRequest(r)))));
+  lastReport = null;
 }
 
 /** Photos envoyées sur le PC depuis la dernière copie sur le disque, d'après l'historique. */
@@ -409,6 +423,14 @@ export async function pcThumbnail(path: string): Promise<string | null> {
   }
   thumbs.set(path, uri);
   return uri;
+}
+
+/** Un fichier du PC à montrer en grand (vidéo : une image tirée vers 1 s). Renvoie son uri locale. */
+export async function previewPcFile(pc: PcSettings, password: string, f: PcFile): Promise<string> {
+  begin();
+  await connect(pc, password);
+  const r = await again(() => Pg.previewFile(f.path, f.size, isVideo(f.name)));
+  return r.uri;
 }
 
 /** Ramène des fichiers du PC dans la galerie du téléphone, un par un. */

@@ -8,12 +8,13 @@ import { errorMessage } from '../native';
 import { inBackground, isVideo, listPcDir, pcThumbnail, restoreToPhone, type PcDir, type PcFile, type ToolProgress } from '../pcTools';
 import { useApp } from '../state';
 import { C, Card, Header, Icon, MainButton, Screen, success, t as ty, tap, Thumb } from '../ui/kit';
+import { PcPreview } from '../ui/PcPreview';
 import { ToolProgressView } from '../ui/ToolProgress';
 
 const size = (n: number) => humanBytes(n, lang);
 
 /** Une photo du PC : sa vignette EXIF quand il y en a une (64 Ko lus), sinon une icône. */
-function FileTile({ file, on, onPress }: { file: PcFile; on: boolean; onPress: () => void }) {
+function FileTile({ file, on, onPress, onLongPress }: { file: PcFile; on: boolean; onPress: () => void; onLongPress: () => void }) {
   const [thumb, setThumb] = useState<string | null>(null);
   useEffect(() => {
     let alive = true;
@@ -25,6 +26,7 @@ function FileTile({ file, on, onPress }: { file: PcFile; on: boolean; onPress: (
   return (
     <Pressable
       onPress={onPress}
+      onLongPress={onLongPress}
       accessibilityRole="checkbox"
       accessibilityState={{ checked: on }}
       accessibilityLabel={file.name}
@@ -55,6 +57,7 @@ export default function Restore() {
   const [chosen, setChosen] = useState<Map<string, PcFile>>(new Map());
   const [progress, setProgress] = useState<ToolProgress | null>(null);
   const [message, setMessage] = useState('');
+  const [seeing, setSeeing] = useState<PcFile | null>(null);
 
   const load = useCallback(
     async (d: string) => {
@@ -160,7 +163,7 @@ export default function Restore() {
           </Pressable>
           <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 10 }}>
             {listing.files.slice(0, 300).map((f) => (
-              <FileTile key={f.path} file={f} on={chosen.has(f.path)} onPress={() => toggle(f)} />
+              <FileTile key={f.path} file={f} on={chosen.has(f.path)} onPress={() => toggle(f)} onLongPress={() => setSeeing(f)} />
             ))}
           </View>
         </>
@@ -171,6 +174,7 @@ export default function Restore() {
         onPress={run}
         disabled={!picked.length}
       />
+      <PcPreview file={seeing} onClose={() => setSeeing(null)} />
     </Screen>
   );
 }

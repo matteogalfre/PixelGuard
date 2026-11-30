@@ -5,9 +5,10 @@ import { Alert, Pressable, Text, View } from 'react-native';
 import { lang, t } from '../i18n';
 import { humanBytes } from '../logic';
 import { errorMessage } from '../native';
-import { findDuplicates, inBackground, moveDuplicates, pcThumbnail, type DupGroup, type ToolProgress } from '../pcTools';
+import { findDuplicates, inBackground, isVideo, moveDuplicates, pcThumbnail, type DupGroup, type PcFile, type ToolProgress } from '../pcTools';
 import { useApp } from '../state';
 import { C, Card, Header, Icon, MainButton, Screen, success, t as ty, tap, Thumb } from '../ui/kit';
+import { PcPreview } from '../ui/PcPreview';
 import { ToolProgressView } from '../ui/ToolProgress';
 
 const size = (n: number) => humanBytes(n, lang);
@@ -18,7 +19,7 @@ function awake(on: boolean) {
   return Promise.resolve(deactivateKeepAwake('pixelguard-dups')).catch(() => {});
 }
 
-function GroupCard({ group, keep, onKeep }: { group: DupGroup; keep: string; onKeep: (path: string) => void }) {
+function GroupCard({ group, keep, onKeep, onSee }: { group: DupGroup; keep: string; onKeep: (path: string) => void; onSee: (f: PcFile) => void }) {
   const [thumb, setThumb] = useState<string | null>(null);
   useEffect(() => {
     let alive = true;
@@ -30,16 +31,32 @@ function GroupCard({ group, keep, onKeep }: { group: DupGroup; keep: string; onK
   const name = group.files[0].name;
   return (
     <Card style={{ gap: 10 }}>
-      <View style={{ flexDirection: 'row', alignItems: 'center', gap: 12 }}>
-        <Thumb uri={thumb ?? undefined} size={52} />
+      <Pressable
+        onPress={() => onSee(group.files.find((f) => f.path === keep) ?? group.files[0])}
+        accessibilityRole="button"
+        accessibilityLabel={`${t.tools.dupsSee} ${name}`}
+        style={{ flexDirection: 'row', alignItems: 'center', gap: 12 }}
+      >
+        <View>
+          <Thumb uri={thumb ?? undefined} size={72} />
+          {isVideo(name) ? (
+            <View style={{ position: 'absolute', left: 4, bottom: 4 }}>
+              <Icon name="play-circle" size={20} color="#FFFFFF" />
+            </View>
+          ) : null}
+        </View>
         <View style={{ flex: 1, gap: 2 }}>
           <Text style={ty.h3} numberOfLines={1}>{name}</Text>
           <Text style={ty.small}>
             {size(group.size)}
             {group.taken ? ` · ${t.tools.dupsTaken(new Date(group.taken).toLocaleDateString(lang === 'fr' ? 'fr-FR' : 'en-GB'))}` : ''}
           </Text>
+          <View style={{ flexDirection: 'row', alignItems: 'center', gap: 4 }}>
+            <Icon name="eye-outline" size={16} color={C.accent} />
+            <Text style={[ty.small, { color: C.accent }]}>{t.tools.dupsSee}</Text>
+          </View>
         </View>
-      </View>
+      </Pressable>
       {group.files.map((f) => {
         const on = keep === f.path;
         const recommended = group.keep === f.path;
@@ -77,6 +94,7 @@ export default function Duplicates() {
   const [groups, setGroups] = useState<DupGroup[] | null>(null);
   const [keep, setKeep] = useState<Map<string, string>>(new Map());
   const [message, setMessage] = useState('');
+  const [seeing, setSeeing] = useState<PcFile | null>(null);
 
   async function scan() {
     setMessage('');
@@ -158,6 +176,7 @@ export default function Duplicates() {
           group={g}
           keep={keep.get(keyOf(g)) ?? g.keep}
           onKeep={(p) => setKeep((prev) => new Map(prev).set(keyOf(g), p))}
+          onSee={setSeeing}
         />
       ))}
       {groups && groups.length ? (
@@ -165,6 +184,7 @@ export default function Duplicates() {
       ) : (
         <MainButton label={t.tools.dupsScan} icon="magnify" onPress={scan} disabled={!app.pc.host} />
       )}
+      <PcPreview file={seeing} onClose={() => setSeeing(null)} />
     </Screen>
   );
 }

@@ -228,6 +228,21 @@ class PgNativeModule : Module() {
       }
     }
 
+    AsyncFunction("previewFile") Coroutine { path: String, size: Double, video: Boolean ->
+      withContext(Dispatchers.IO) { guard { previewFile(path, size.toLong(), video) } }
+    }
+
+    AsyncFunction("writeRemote") Coroutine { path: String, base64: String ->
+      withContext(Dispatchers.IO) {
+        guard {
+          val bytes = android.util.Base64.decode(base64, android.util.Base64.DEFAULT)
+          if (bytes.size > (1 shl 20)) throw PgError("TOO_BIG", "Trop lourd")
+          SmbCore.writeSmall(ensureShare(), path, bytes)
+        }
+        true
+      }
+    }
+
     AsyncFunction("download") Coroutine { remotePath: String, size: Double, name: String, video: Boolean, transferId: String ->
       withContext(Dispatchers.IO) { guard { download(remotePath, size.toLong(), name, video, transferId) } }
     }
@@ -1017,6 +1032,44 @@ class PgNativeModule : Module() {
     val local = expectedMd5.ifBlank { openOriginal(uri).use { SmbCore.md5(it, cancel) } }
     val remote = SmbCore.md5Remote(ensureShare(), remotePath, size, maxRead, cancel)
     return mapOf("same" to (local == remote), "local" to local, "remote" to remote, "missing" to (remote == null))
+  }
+
+  // Un fichier du PC en grand dans l'appli : copié dans le cache (un seul à la fois). Une vidéo
+  // donne une image tirée vers 1 s, puis la vidéo est effacée.
+  private fun previewFile(path: String, size: Long, video: Boolean): Map<String, Any?> {
+    if (size > 300L shl 20) throw PgError("TOO_BIG", "Trop lourd pour un aperçu")
+    if (cancelled.get()) throw PgError("CANCELLED", "Arrêté")
+    val sh = ensureShare()
+    val dir = File(context.cacheDir, "pg-preview")
+    dir.deleteRecursively()
+    dir.mkdirs()
+    val ext = path.substringAfterLast('/').substringAfterLast('.', "").lowercase().take(5)
+    val file = File(dir, "apercu-${System.currentTimeMillis()}${if (ext.isEmpty()) "" else ".$ext"}")
+    try {
+      java.io.FileOutputStream(file).use { SmbCore.download(sh, path, size, maxRead, it, { }, cancel) }
+    } catch (e: Exception) {
+      file.delete()
+      throw e
+    }
+    if (!video) return mapOf("uri" to android.net.Uri.fromFile(file).toString())
+    val frame = File(dir, "apercu-${System.currentTimeMillis()}.jpg")
+    val retriever = android.media.MediaMetadataRetriever()
+    try {
+      retriever.setDataSource(file.absolutePath)
+      val bmp = retriever.getFrameAtTime(1_000_000L, android.media.MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
+        ?: retriever.getFrameAtTime(0)
+        ?: throw PgError("PREVIEW", "Impossible de tirer une image de cette vidéo")
+      java.io.FileOutputStream(frame).use { bmp.compress(android.graphics.Bitmap.CompressFormat.JPEG, 88, it) }
+      bmp.recycle()
+    } catch (e: CodedException) {
+      throw e
+    } catch (e: Exception) {
+      throw PgError("PREVIEW", "Impossible de tirer une image de cette vidéo")
+    } finally {
+      try { retriever.release() } catch (_: Exception) {}
+      file.delete()
+    }
+    return mapOf("uri" to android.net.Uri.fromFile(frame).toString())
   }
 
   // Ramène un fichier du PC dans la galerie : Images/PixelGuard ou Films/PixelGuard. Invisible

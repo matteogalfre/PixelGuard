@@ -1,9 +1,9 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
-import { parseDiskReport } from '../src/diskReport.ts';
-import { fromBase64, parseExifDate, takenFromHead, thumbnailFromHead, toBase64, utf8 } from '../src/exif.ts';
-import { monthOfFolder, quarantinePath, recommendKeep } from '../src/logic.ts';
+import { cleanDiskFolder, diskRequest, parseDiskReport, watcherStale } from '../src/diskReport.ts';
+import { fromBase64, parseExifDate, takenFromHead, thumbnailFromHead, toBase64, utf8, utf8Encode } from '../src/exif.ts';
+import { addPresent, decide, folderState, monthOfFolder, quarantinePath, recommendKeep } from '../src/logic.ts';
 
 /** Un début de JPEG avec un EXIF minimal : date de prise de vue et vignette (IFD1). */
 function fakeJpeg(date: string, thumb: number[], little = true): Uint8Array {
@@ -81,6 +81,8 @@ test('mois d’un dossier : « 2026 Novembre », « 2026 November », « 2026/11
   assert.equal(monthOfFolder('Photos/2026/02 Février'), 202602);
   assert.equal(monthOfFolder('2026'), null);
   assert.equal(monthOfFolder('Vacances'), null);
+  assert.equal(monthOfFolder('2026 Novembre/La Réunion'), 202611, 'sous-dossier rangé dans un mois');
+  assert.equal(monthOfFolder('Tel/2026/11 Novembre/Maurice/Plage'), 202611);
 });
 
 test('bilan du disque : lu tel que PowerShell l’écrit, refusé sinon', () => {
@@ -91,6 +93,40 @@ test('bilan du disque : lu tel que PowerShell l’écrit, refusé sinon', () => 
   assert.equal(r?.path, 'E:\\Photos');
   assert.deepEqual(r?.damaged, ['2026 Novembre/x.jpg']);
   assert.equal(r?.diskFolders['2026 Novembre'], 12);
-  assert.equal(parseDiskReport('{"version":2}'), null);
+  assert.equal(parseDiskReport('{"version":3}'), null, 'version inconnue');
   assert.equal(parseDiskReport('pas du json'), null);
+});
+
+test('sous-dossier du mois : déjà sur le PC, sans bloquer le nom à la racine', () => {
+  const st = folderState([{ name: 'IMG_2.jpg', size: 9 }]);
+  addPresent(st, { name: 'IMG_1.jpg', size: 5, sub: 'La Réunion' });
+  addPresent(st, { name: 'IMG_2.jpg', size: 7, sub: 'Maurice/Plage' });
+  assert.deepEqual(decide('IMG_1.jpg', 5, st), { action: 'skip', remoteName: 'La Réunion/IMG_1.jpg' });
+  assert.deepEqual(decide('IMG_1.jpg', 6, st), { action: 'upload', remoteName: 'IMG_1.jpg' }, 'autre fichier : à la racine, nom libre');
+  assert.deepEqual(decide('IMG_2.jpg', 7, st), { action: 'skip', remoteName: 'Maurice/Plage/IMG_2.jpg' });
+  assert.deepEqual(decide('IMG_2.jpg', 8, st), { action: 'upload', remoteName: 'IMG_2 (1).jpg' });
+});
+
+test('bilan v2 : surveillance, disques branchés, copie en cours ; demande du téléphone', () => {
+  const r = parseDiskReport(JSON.stringify({
+    version: 2, watcher: true, checkedAt: '2026-11-30T10:00:00Z', configured: false, syncing: true, todo: 40, verified: 12,
+    drives: [{ letter: 'E', label: 'Photos', size: 1e12, free: 4e11, folders: ['PixelGuard', 'Films'] }, { letter: '??' }],
+    request: 'no-drive', requestAt: '2026-11-30T09:58:00Z', error: '',
+  }));
+  assert.equal(r?.watcher, true);
+  assert.equal(r?.configured, false);
+  assert.deepEqual(r?.drives.map((d) => d.letter), ['E'], 'lettre invalide écartée');
+  assert.deepEqual(r?.drives[0].folders, ['PixelGuard', 'Films']);
+  assert.equal(r?.request, 'no-drive');
+  assert.equal(r && watcherStale(r, Date.parse('2026-11-30T10:05:00Z')), false);
+  assert.equal(r && watcherStale(r, Date.parse('2026-11-30T10:20:00Z')), true, 'plus de passage depuis 20 min');
+  assert.equal(parseDiskReport('{"version":1,"lastSync":"x"}')?.configured, true, 'ancien bilan : disque choisi');
+  assert.equal(cleanDiskFolder(' Photos/PixelGuard/ '), 'Photos/PixelGuard');
+  assert.equal(cleanDiskFolder('..\\Windows'), null);
+  assert.equal(cleanDiskFolder('C:/x'), null);
+  assert.equal(cleanDiskFolder(''), null);
+  const req = JSON.parse(diskRequest({ action: 'set', letter: 'E', label: 'Photos', folder: 'PixelGuard' }));
+  assert.equal(req.letter, 'E');
+  assert.ok(req.at);
+  assert.equal(utf8(utf8Encode('Réunion 📷')), 'Réunion 📷');
 });

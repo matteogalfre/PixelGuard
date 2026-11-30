@@ -619,6 +619,26 @@ public final class SmbCore {
   }
 
   /**
+   * Écrit (ou remplace) un petit fichier sur le partage, dossiers créés au besoin : une demande
+   * déposée pour la tâche du PC, par exemple.
+   */
+  public static void writeSmall(DiskShare share, String path, byte[] data) {
+    String target = smbPath(path);
+    int cut = target.lastIndexOf('\\');
+    if (cut > 0) mkdirs(share, target.substring(0, cut));
+    File f = share.openFile(target, EnumSet.of(AccessMask.GENERIC_WRITE), EnumSet.of(FileAttributes.FILE_ATTRIBUTE_NORMAL),
+        SMB2ShareAccess.ALL, SMB2CreateDisposition.FILE_OVERWRITE_IF, null);
+    try {
+      if (data.length > 0) f.write(data, 0);
+    } finally {
+      try {
+        f.close();
+      } catch (Exception ignored) {
+      }
+    }
+  }
+
+  /**
    * Copie un fichier du PC dans `out`, par blocs, en contrôlant qu'il fait bien `size` octets.
    * Renvoie le nombre d'octets copiés.
    */

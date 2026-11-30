@@ -125,6 +125,9 @@ public class CoreTest {
       SmbCore.move(share, "Tel/absent.jpg", "Tel/x.jpg");
       System.out.println("source absente : ACCEPTÉE");
     } catch (com.hierynomus.mssmb2.SMBApiException e) { System.out.println("source absente : " + e.getStatus()); }
+    SmbCore.writeSmall(share, "Tel/.demande/disque.json", "{\"a\":1}".getBytes(java.nio.charset.StandardCharsets.UTF_8));
+    SmbCore.writeSmall(share, "Tel/.demande/disque.json", "{}".getBytes(java.nio.charset.StandardCharsets.UTF_8));
+    System.out.println("petit fichier écrit puis remplacé=" + new String(Files.readAllBytes(Paths.get(shareDir, "Tel", ".demande", "disque.json")), java.nio.charset.StandardCharsets.UTF_8));
     java.io.ByteArrayOutputStream back = new java.io.ByteArrayOutputStream();
     long got = SmbCore.download(share, "Tel/2026 Novembre/IMG_1.jpg", data.length, proto.getMaxReadSize(), back, b -> {}, () -> false);
     System.out.println("ramené=" + got + " identique=" + Arrays.equals(back.toByteArray(), data));
