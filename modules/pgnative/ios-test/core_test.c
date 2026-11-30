@@ -8,6 +8,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <sys/statvfs.h>
 #include <time.h>
 
 #include "../ios/PgSmb.h"
@@ -555,6 +556,17 @@ int main(int argc, char **argv) {
            b, disk_size(req), same_on_disk(req, data + 900, 1000), d, same_on_disk("Tel/Demandes/max.bin", data, PGS_WRITE_MAX),
            e == PGS_TOO_BIG ? "TOO_BIG" : "??", tb, !exists("Tel/Demandes/Trop"), pgs_alive(c) ? "ok" : "PERDUE");
     free(rb);
+  }
+
+  // Place sur le disque qui porte le partage (ici le disque du Mac, que smbserver.py annonce).
+  {
+    int64_t avail = -1, total = -1;
+    int a = pgs_share_space(c, &avail, &total, err, sizeof(err));
+    struct statvfs vs;
+    long long mac = statvfs(SHARE_DIR, &vs) == 0 ? (long long)vs.f_blocks * (long long)vs.f_frsize : -1;
+    printf("shareSpace : rc=%d, libre=%.1f Go, total=%.1f Go, 0 < libre <= total : %s, total = disque du Mac : %s%s\n", a,
+           avail / 1e9, total / 1e9, a == PGS_OK && avail > 0 && avail <= total ? "ok" : "FAUX",
+           total == mac ? "ok" : "FAUX", a == PGS_OK ? "" : err);
   }
   pgs_close(c);
 

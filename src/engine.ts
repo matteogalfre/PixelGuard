@@ -374,6 +374,8 @@ export type Preview = Omit<Comparison, 'index' | 'found' | 'entries' | 'uploads'
   missingBytes: number;
   total: number;
   encrypted: boolean;
+  /** Place libre et taille du disque du PC (octets, -1 : inconnu). */
+  space: { free: number; total: number };
 };
 
 /** La comparaison seule, pour l'accueil : « 120 déjà sur le PC, il manque ces 30 ». */
@@ -384,6 +386,8 @@ export async function preview(opts: Selection & { password: string }): Promise<P
   const cmp = await compareWithPc(opts, () => {});
   await patchIndex(opts.pc.id, { set: cmp.found }); // ce qu'on a vu sur le PC sert aussi à l'anneau
   const missing = cmp.uploads.map((e) => e.item);
+  // Un PC qui ne dit pas sa place libre : on ne sait pas, ce n'est pas une erreur.
+  const space = await Pg.shareSpace().catch(() => ({ free: -1, total: -1 }));
   const { index: _i, found: _f, entries: _e, uploads: _u, ...rest } = cmp;
   return {
     ...rest,
@@ -391,6 +395,7 @@ export async function preview(opts: Selection & { password: string }): Promise<P
     missingBytes: missing.reduce((n, m) => n + m.size, 0),
     total: cmp.already + missing.length,
     encrypted: info.encrypted,
+    space,
   };
 }
 

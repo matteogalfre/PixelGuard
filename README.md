@@ -44,6 +44,9 @@ Obtainium keeps the app up to date straight from this repository's releases. And
 - [x] Frees up space: every copy is read back and compared byte by byte before anything leaves the phone, then Android asks you and moves it to the trash
 - [x] Keeps the GPS location of your photos (it asks for the media location permission)
 - [x] Copies the PC photos to an external hard drive by itself whenever it's plugged in, checks every copy, never deletes or replaces anything on the drive. Once the PC file has installed the watcher, you pick the drive and the folder from the phone, and the app shows the copy as it goes and what isn't on the drive yet
+- [x] Frees up space only once a photo is also on the hard drive, if you want two copies off the phone
+- [x] Warns you before a backup when the PC (or the hard drive) is running out of space
+- [x] Reads the whole hard drive back once a month and compares it with the PC, to spot a drive that starts damaging files
 - [x] Finds the same photo or video filed in two places on the PC, shows it big, and suggests which one to keep (the right month from the date taken, then the original name). The others go to a `_Doublons` folder, nothing is deleted
 - [x] Checks the copies on the PC against the fingerprint taken while sending, to spot a damaged or missing file early
 - [x] A month by month map: on the phone, on the PC, on the hard drive

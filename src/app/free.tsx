@@ -1,6 +1,6 @@
 import { activateKeepAwakeAsync, deactivateKeepAwake } from 'expo-keep-awake';
 import { useCallback, useEffect, useState } from 'react';
-import { Alert, Platform, Text, View } from 'react-native';
+import { Alert, Platform, Pressable, Text, View } from 'react-native';
 
 import {
   findFreeCandidates,
@@ -13,6 +13,7 @@ import {
 import { lang, t } from '../i18n';
 import { humanBytes, humanDuration } from '../logic';
 import { errorMessage } from '../native';
+import { readDiskList, readDiskReport } from '../pcTools';
 import { useApp } from '../state';
 import { Icon, C, Card, Header, MainButton, Ring, Screen, Segmented, success, t as ty, Thumb } from '../ui/kit';
 
@@ -33,15 +34,36 @@ export default function Free() {
   const [candidates, setCandidates] = useState<FreeCandidate[] | null>(null);
   const [progress, setProgress] = useState<Progress | null>(null);
   const [message, setMessage] = useState<string | null>(null);
+  // Disque dur choisi sur ce PC : par défaut, seul ce qui est aussi sur le disque peut partir.
+  const [hasDisk, setHasDisk] = useState(false);
+  const [diskOnly, setDiskOnly] = useState(true);
+  const [notOnDisk, setNotOnDisk] = useState<number | null>(null);
+
+  useEffect(() => {
+    let alive = true;
+    readDiskReport(app.pc, app.password)
+      .then((r) => alive && setHasDisk(!!r?.configured))
+      .catch(() => {});
+    return () => {
+      alive = false;
+    };
+  }, [app.pc, app.password]);
 
   const look = useCallback(async () => {
     setCandidates(null);
+    setNotOnDisk(null);
     try {
-      setCandidates(await findFreeCandidates(app.pc.id, app.selected, app.kinds, age));
+      const all = await findFreeCandidates(app.pc.id, app.selected, app.kinds, age);
+      if (!hasDisk || !diskOnly) return setCandidates(all);
+      // La liste écrite par le PC après chaque copie sur le disque : même chemin, même taille.
+      const onDisk = await readDiskList(app.pc, app.password).catch(() => null);
+      const kept = onDisk ? all.filter((c) => onDisk.has(c.path.toLowerCase())) : [];
+      setNotOnDisk(onDisk ? all.length - kept.length : -1);
+      setCandidates(kept);
     } catch (e) {
       Alert.alert('PixelGuard', errorMessage(e));
     }
-  }, [app.pc.id, app.selected, app.kinds, age]);
+  }, [app.pc, app.password, app.selected, app.kinds, age, hasDisk, diskOnly]);
 
   useEffect(() => {
     look();
@@ -111,6 +133,22 @@ export default function Free() {
       <Header title={t.freeTitle} subtitle={t.freeText} />
       <Text style={ty.label}>{t.olderThan}</Text>
       <Segmented options={[0, 30, 90, 365].map((d) => ({ value: d, label: t.ages[d] }))} value={age} onChange={setAge} />
+      {hasDisk ? (
+        <Pressable
+          onPress={() => setDiskOnly((v) => !v)}
+          accessibilityRole="checkbox"
+          accessibilityState={{ checked: diskOnly }}
+          style={{ flexDirection: 'row', alignItems: 'center', gap: 10, minHeight: 44 }}
+        >
+          <Icon name={diskOnly ? 'checkbox-marked' : 'checkbox-blank-outline'} size={22} color={diskOnly ? C.accent : C.muted} />
+          <View style={{ flex: 1 }}>
+            <Text style={ty.body}>{t.freeDiskOnly}</Text>
+            <Text style={ty.hint}>{t.freeDiskOnlyHint}</Text>
+          </View>
+        </Pressable>
+      ) : null}
+      {notOnDisk === -1 ? <Text style={[ty.small, { color: C.warn }]}>{t.freeNoDiskList}</Text> : null}
+      {notOnDisk != null && notOnDisk > 0 ? <Text style={ty.small}>{t.freeNotOnDisk(notOnDisk)}</Text> : null}
 
       <Card style={{ alignItems: 'center', paddingVertical: 28, gap: 6 }}>
         <Icon name="broom" size={30} color={C.accent2} />

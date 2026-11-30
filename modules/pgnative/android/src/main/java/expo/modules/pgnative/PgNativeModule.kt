@@ -228,6 +228,23 @@ class PgNativeModule : Module() {
       }
     }
 
+    // Place libre sur le disque du PC qui porte le partage (pour prévenir avant une grosse sauvegarde).
+    AsyncFunction("shareSpace") Coroutine { ->
+      withContext(Dispatchers.IO) {
+        val sh = guard { ensureShare() }
+        try {
+          val info = sh.shareInformation
+          // L'espace « pour ce compte » tient compte des quotas Windows ; sinon l'espace du disque.
+          val free = if (info.callerFreeSpace > 0) info.callerFreeSpace else info.freeSpace
+          mapOf("free" to free.toDouble(), "total" to info.totalSpace.toDouble())
+        } catch (e: Exception) {
+          // Un PC (ou un NAS) qui ne répond pas à cette question : on ne sait pas, ce n'est pas
+          // une coupure, la connexion reste.
+          mapOf("free" to -1.0, "total" to -1.0)
+        }
+      }
+    }
+
     AsyncFunction("previewFile") Coroutine { path: String, size: Double, video: Boolean ->
       withContext(Dispatchers.IO) { guard { previewFile(path, size.toLong(), video) } }
     }

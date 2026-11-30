@@ -229,6 +229,34 @@ export default function Disk() {
         </View>
       ) : null}
 
+      {report?.configured ? (
+        <Card style={{ gap: 8 }}>
+          <Text style={ty.label}>{t.tools.verifyTitle}</Text>
+          {report.diskFree >= 0 ? (
+            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+              <Icon name="harddisk" size={16} color={C.muted} />
+              <Text style={ty.small}>{t.tools.diskSpaceLine(size(report.diskFree), size(report.diskSize))}</Text>
+            </View>
+          ) : null}
+          <Text style={ty.body}>
+            {report.verifyRunning
+              ? t.tools.verifyRunning(report.verifyDone, report.verifyTotal)
+              : report.verifyAt
+                ? t.tools.verifyLast(ago(Date.parse(report.verifyAt)))
+                : t.tools.verifyNever}
+          </Text>
+          {report.verifyBad.length ? (
+            <>
+              <Text style={[ty.h3, { color: C.danger }]}>{t.tools.verifyBad(report.verifyBad.length)}</Text>
+              {report.verifyBad.slice(0, 30).map((f) => (
+                <Text key={f} style={ty.mono} numberOfLines={1}>{f}</Text>
+              ))}
+              <Text style={ty.hint}>{t.tools.verifyBadHint}</Text>
+            </>
+          ) : null}
+        </Card>
+      ) : null}
+
       {report?.failed.length ? (
         <Card style={{ gap: 6, borderColor: C.warnLine }}>
           <Text style={[ty.h3, { color: C.warn }]}>{t.tools.diskFailed(report.failed.length)}</Text>

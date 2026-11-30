@@ -91,6 +91,8 @@ export type PgApi = {
    * Vidéo : une image tirée vers 1 s. TOO_BIG au-delà de 300 Mo.
    */
   previewFile(path: string, size: number, video: boolean): Promise<{ uri: string }>;
+  /** Place libre et taille du disque du PC qui porte le partage connecté, en octets. */
+  shareSpace(): Promise<{ free: number; total: number }>;
   /** Écrit ou remplace un petit fichier (1 Mo au plus, en base64) sur le partage. */
   writeRemote(path: string, base64: string): Promise<boolean>;
   cancel(): void;

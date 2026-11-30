@@ -67,6 +67,12 @@ public class CoreTest {
     System.out.println("partages=" + SmbCore.listShares(s, "127.0.0.1"));
     DiskShare share = (DiskShare) s.connectShare("PHOTOS");
     System.out.println("contrôle sur une connexion vivante=" + share.folderExists(""));
+    try {
+      var space = share.getShareInformation();
+      System.out.println("place : libre=" + (space.getCallerFreeSpace() >> 20) + " Mo, total=" + (space.getTotalSpace() >> 20) + " Mo, cohérent=" + (space.getCallerFreeSpace() > 0 && space.getCallerFreeSpace() <= space.getTotalSpace()));
+    } catch (Exception e) {
+      System.out.println("place : le serveur de test ne répond pas à cette question (" + e.getClass().getSimpleName() + "), l'appli dira « inconnu » ; connexion encore vivante=" + share.folderExists(""));
+    }
     System.out.println("liste dossier absent=" + SmbCore.list(share, "Tel/2026 Novembre").size());
     SmbCore.mkdirs(share, "Tel/2026 Novembre");
     SmbCore.mkdirs(share, "Tel/2026 Novembre");

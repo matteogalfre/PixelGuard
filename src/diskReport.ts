@@ -33,6 +33,20 @@ export type DiskReport = {
   pcFolders: Record<string, number>;
   diskFolders: Record<string, number>;
   drives: ExternalDrive[];
+  /** Place libre et taille du disque du PC et du disque dur, en octets (-1 : inconnu). */
+  pcFree: number;
+  pcSize: number;
+  diskFree: number;
+  diskSize: number;
+  /** Octets à copier sur le disque (copie en cours) et restés absents après la dernière copie. */
+  todoBytes: number;
+  missingBytes: number;
+  /** Vérification mensuelle du disque : dernière complète, en cours, avancement, différences. */
+  verifyAt: string;
+  verifyRunning: boolean;
+  verifyDone: number;
+  verifyTotal: number;
+  verifyBad: string[];
   error: string;
   errorAt: string;
   request: RequestOutcome;
@@ -41,6 +55,8 @@ export type DiskReport = {
 
 export const DISK_REPORT = '.pixelguard-disque.json';
 export const DISK_REQUEST = '.pixelguard-disque-demande.json';
+/** Les fichiers du PC qui sont aussi sur le disque, un chemin par ligne (écrit par la tâche). */
+export const DISK_LIST = '.pixelguard-disque-liste.txt';
 
 const OUTCOMES: RequestOutcome[] = ['set', 'stopped', 'no-drive', 'bad-folder', 'invalid'];
 
@@ -49,6 +65,7 @@ export function parseDiskReport(text: string): DiskReport | null {
     const j = JSON.parse(text);
     if (!j || typeof j !== 'object' || (j.version !== 1 && j.version !== 2)) return null;
     const arr = (v: unknown) => (Array.isArray(v) ? v.map(String) : []);
+    const num = (v: unknown) => (typeof v === 'number' && v >= 0 ? v : -1);
     const map = (v: unknown) =>
       v && typeof v === 'object' ? Object.fromEntries(Object.entries(v).map(([k, n]) => [k, Number(n) || 0])) : {};
     const drives: ExternalDrive[] = Array.isArray(j.drives)
@@ -86,6 +103,17 @@ export function parseDiskReport(text: string): DiskReport | null {
       pcFolders: map(j.pcFolders),
       diskFolders: map(j.diskFolders),
       drives,
+      pcFree: num(j.pcFree),
+      pcSize: num(j.pcSize),
+      diskFree: num(j.diskFree),
+      diskSize: num(j.diskSize),
+      todoBytes: Number(j.todoBytes) || 0,
+      missingBytes: Number(j.missingBytes) || 0,
+      verifyAt: String(j.verifyAt ?? ''),
+      verifyRunning: !!j.verifyRunning,
+      verifyDone: Number(j.verifyDone) || 0,
+      verifyTotal: Number(j.verifyTotal) || 0,
+      verifyBad: arr(j.verifyBad),
       error: String(j.error ?? ''),
       errorAt: String(j.errorAt ?? ''),
       request: OUTCOMES.includes(request) ? request : '',
@@ -106,6 +134,27 @@ export function cleanDiskFolder(input: string): string | null {
 /** La demande que le téléphone dépose pour la tâche du PC. */
 export function diskRequest(r: { action: 'stop' } | { action: 'set'; letter: string; label: string; folder: string }): string {
   return JSON.stringify({ ...r, at: new Date().toISOString() });
+}
+
+/** Les chemins de la liste « aussi sur le disque », en minuscules (Windows ne les distingue pas). */
+export function parseDiskList(text: string): Set<string> {
+  return new Set(
+    text
+      .split(/\r?\n/)
+      .map((l) => l.replace(/^\uFEFF/, '').trim().replace(/\\/g, '/').toLowerCase())
+      .filter(Boolean),
+  );
+}
+
+/**
+ * Pas assez de place : ce qu'il faut envoyer (avec 1 Go de marge) dépasse la place libre, ou il
+ * reste moins de 5 % du disque. null si tout va bien ou si on ne sait pas.
+ */
+export function spaceProblem(need: number, free: number, total: number): 'full' | 'low' | null {
+  if (!(free >= 0)) return null;
+  if (need > 0 && need + 1024 ** 3 > free) return 'full';
+  if (total > 0 && free < total * 0.05) return 'low';
+  return null;
 }
 
 /** La tâche ne passe plus (PC éteint, tâche arrêtée) : son dernier passage date de plus de 10 min (elle passe chaque minute). */

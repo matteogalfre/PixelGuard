@@ -539,4 +539,16 @@ final class SmbPool {
       if rc != Int(PGS_OK) { throw Self.error(rc, err) }
     }
   }
+
+  /** Place libre (pour ce compte) et taille du disque qui porte le partage connecté, en octets. */
+  func shareSpace() throws -> [String: Any] {
+    try with { c in
+      var avail: Int64 = 0
+      var total: Int64 = 0
+      let err = CErr()
+      let rc = code(pgs_share_space(c, &avail, &total, err.p, CErr.size))
+      if rc != Int(PGS_OK) { throw Self.error(rc, err) }
+      return ["free": Double(avail), "total": Double(total)]
+    }
+  }
 }

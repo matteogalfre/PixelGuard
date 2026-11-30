@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
-import { cleanDiskFolder, diskRequest, parseDiskReport, watcherStale } from '../src/diskReport.ts';
+import { cleanDiskFolder, diskRequest, parseDiskList, parseDiskReport, spaceProblem, watcherStale } from '../src/diskReport.ts';
 import { fromBase64, parseExifDate, takenFromHead, thumbnailFromHead, toBase64, utf8, utf8Encode } from '../src/exif.ts';
 import { addPresent, decide, folderState, monthOfFolder, quarantinePath, recommendKeep } from '../src/logic.ts';
 
@@ -129,4 +129,27 @@ test('bilan v2 : surveillance, disques branchés, copie en cours ; demande du t�
   assert.equal(req.letter, 'E');
   assert.ok(req.at);
   assert.equal(utf8(utf8Encode('Réunion 📷')), 'Réunion 📷');
+});
+
+test('place libre : trop plein, presque plein, ou on ne sait pas', () => {
+  const G = 1024 ** 3;
+  assert.equal(spaceProblem(10 * G, 5 * G, 1000 * G), 'full');
+  assert.equal(spaceProblem(4.5 * G, 5 * G, 1000 * G), 'full', '1 Go de marge');
+  assert.equal(spaceProblem(1 * G, 40 * G, 1000 * G), 'low', 'moins de 5 % du disque');
+  assert.equal(spaceProblem(1 * G, 300 * G, 1000 * G), null);
+  assert.equal(spaceProblem(10 * G, -1, -1), null, 'inconnu : on ne dit rien');
+});
+
+test('liste « aussi sur le disque » et nouveaux champs du bilan', () => {
+  const set = parseDiskList('﻿2026 Novembre/IMG_1.jpg\r\nTel\\2026 Octobre\\VID_2.MP4\n\n');
+  assert.ok(set.has('2026 novembre/img_1.jpg'));
+  assert.ok(set.has('tel/2026 octobre/vid_2.mp4'), 'antislash et majuscules');
+  assert.equal(set.size, 2);
+  const r = parseDiskReport(JSON.stringify({ version: 2, pcFree: 5e10, pcSize: 1e12, diskFree: -1, verifyAt: '2026-11-01T00:00:00Z', verifyRunning: true, verifyDone: 10, verifyTotal: 40, verifyBad: ['a.jpg'], missingBytes: 3e9 }));
+  assert.equal(r?.pcFree, 5e10);
+  assert.equal(r?.diskFree, -1);
+  assert.equal(r?.diskSize, -1, 'absent : inconnu');
+  assert.equal(r?.verifyRunning, true);
+  assert.deepEqual(r?.verifyBad, ['a.jpg']);
+  assert.equal(r?.missingBytes, 3e9);
 });

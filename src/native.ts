@@ -119,6 +119,7 @@ function demo(): PgApi {
       }
       return { uri: `demo://${name}` };
     },
+    async shareSpace() { return { free: 180e9, total: 1e12 }; },
     async previewFile() { await wait(300); return { uri: '' }; },
     async writeRemote(path, b64) { texts.set(`remote:${path}`, b64); return true; },
     cancel() { stop = true; },

@@ -409,12 +409,19 @@ function Save-Config($guid, $rel) {
   Remove-Item -LiteralPath $statePath -ErrorAction SilentlyContinue
 }
 
-$state = @{ present = $false; lastSync = '' }
+# Ce que la tâche retient d'un passage à l'autre. verify* : la vérification mensuelle du disque,
+# faite par morceaux (où elle en est, quand elle a fini la dernière fois, ce qui diffère).
+$state = @{ present = $false; lastSync = ''; verifyCursor = ''; verifyStart = ''; verifyDone = ''; verifyBad = @(); verifyCount = 0 }
 if (Test-Path -LiteralPath $statePath) {
   try {
     $s = Get-Content -LiteralPath $statePath -Raw | ConvertFrom-Json
     $state.present = [bool]$s.present
     $state.lastSync = [string]$s.lastSync
+    $state.verifyCursor = [string]$s.verifyCursor
+    $state.verifyStart = [string]$s.verifyStart
+    $state.verifyDone = [string]$s.verifyDone
+    $state.verifyBad = @($s.verifyBad | Where-Object { $_ })
+    $state.verifyCount = [int]$s.verifyCount
   } catch { }
 }
 function Save-State { [IO.File]::WriteAllText($statePath, ($state | ConvertTo-Json -Compress), $utf8) }
@@ -450,6 +457,19 @@ $r = [ordered]@{
   missingSample = @(Keep 'missingSample' @())
   pcFolders = (Keep 'pcFolders' @{})
   diskFolders = (Keep 'diskFolders' @{})
+  # Place libre et taille, en octets (-1 : inconnu), et ce qu'il reste à copier.
+  pcFree = -1
+  pcSize = -1
+  diskFree = [int64](Keep 'diskFree' -1)
+  diskSize = [int64](Keep 'diskSize' -1)
+  todoBytes = 0
+  missingBytes = [int64](Keep 'missingBytes' 0)
+  # Vérification mensuelle : dernière complète, en cours, fichiers relus sur le total, différences.
+  verifyAt = ''
+  verifyRunning = $false
+  verifyDone = 0
+  verifyTotal = 0
+  verifyBad = @()
   drives = @()
   error = ''
   errorAt = ''
@@ -529,16 +549,44 @@ function Get-Rel([string]$full, [string]$root) {
   $full.Substring([Math]::Min($root.Length, $full.Length)).TrimStart('\').Replace('\', '/')
 }
 
-# Nombre de fichiers par dossier, pour la carte des mois de l'appli.
-function Count-Folders([string]$root) {
+# Tous les fichiers sous `root` (chemin relatif -> taille), sans les fichiers de l'appli ni _Doublons.
+function Get-Files([string]$root) {
   $map = @{}
   Get-ChildItem -LiteralPath $root -File -Recurse -Force -ErrorAction SilentlyContinue |
     Where-Object { $_.Name -notlike '*.part' -and $_.Name -notlike '.pixelguard*' -and $_.FullName -notmatch '\\_Doublons(\\|$)' } |
-    ForEach-Object {
-      $rel = Get-Rel $_.DirectoryName $root
-      if ($map.ContainsKey($rel)) { $map[$rel]++ } else { $map[$rel] = 1 }
-    }
+    ForEach-Object { $map[(Get-Rel $_.FullName $root)] = [int64]$_.Length }
   $map
+}
+
+# Nombre de fichiers par dossier, pour la carte des mois de l'appli.
+function Count-Folders($files) {
+  $map = @{}
+  foreach ($rel in $files.Keys) {
+    $i = $rel.LastIndexOf('/')
+    $dir = if ($i -ge 0) { $rel.Substring(0, $i) } else { '' }
+    if ($map.ContainsKey($dir)) { $map[$dir]++ } else { $map[$dir] = 1 }
+  }
+  $map
+}
+
+# La liste des fichiers du PC qui sont aussi sur le disque (même chemin, même taille, pas signalés
+# différents) : l'appli ne libère « seulement ce qui est aussi sur le disque » que d'après elle.
+$listPath = Join-Path $src '.pixelguard-disque-liste.txt'
+function Write-DiskList($pcFiles, $diskFiles, $bad) {
+  $skip = @{}
+  foreach ($b in $bad) { $skip[$b] = $true }
+  $lines = foreach ($rel in $pcFiles.Keys) {
+    if ($diskFiles.ContainsKey($rel) -and $diskFiles[$rel] -eq $pcFiles[$rel] -and -not $skip.ContainsKey($rel)) { $rel }
+  }
+  [IO.File]::WriteAllLines($listPath, [string[]]@($lines | Sort-Object), $utf8)
+}
+
+function Set-Space([string]$path, [string]$freeKey, [string]$sizeKey) {
+  try {
+    $v = Get-Volume -DriveLetter ((Split-Path -Qualifier $path).TrimEnd(':')) -ErrorAction Stop
+    $r[$freeKey] = [int64]$v.SizeRemaining
+    $r[$sizeKey] = [int64]$v.Size
+  } catch { }
 }
 
 # Copie seulement les fichiers absents du disque (/XC /XN /XO : jamais de remplacement), sans
@@ -578,6 +626,7 @@ function Invoke-Sync {
   $r.present = $true
   $r.path = $target
   $r.lastSeen = (Now)
+  Set-Space $target 'diskFree' 'diskSize'
 
   # Rien de neuf depuis la dernière copie (aucun dossier modifié) et le disque était déjà là : on
   # ne relit pas tout le disque à chaque passage.
@@ -585,10 +634,11 @@ function Invoke-Sync {
   if ($state.lastSync) { try { $last = [datetime]::Parse($state.lastSync).ToUniversalTime() } catch { } }
   $dirs = @(Get-Item -LiteralPath $src) + @(Get-ChildItem -LiteralPath $src -Directory -Recurse -Depth 3 -Force -ErrorAction SilentlyContinue)
   $newest = ($dirs | Measure-Object -Property LastWriteTimeUtc -Maximum).Maximum
-  if ($state.present -and $newest -le $last) { return }
+  if ($state.present -and $newest -le $last -and (Test-Path -LiteralPath $listPath)) { return $target }
   $state.present = $true
 
   $todo = Get-Todo $target
+  $r.todoBytes = [int64](($todo | ForEach-Object { (Get-Item -LiteralPath $_ -Force).Length } | Measure-Object -Sum).Sum)
   # Le téléphone voit tout de suite que la copie a commencé, et combien il y a de fichiers.
   $r.syncing = $true
   $r.phase = 'copy'
@@ -643,22 +693,86 @@ function Invoke-Sync {
   $r.damaged = @($damaged | Select-Object -First 200)
   $r.missing = $left.Count
   $r.missingSample = @($left | Select-Object -First 200 | ForEach-Object { Get-Rel $_ $src })
-  $r.pcFolders = Count-Folders $src
-  $r.diskFolders = Count-Folders $target
+  $r.missingBytes = [int64](($left | ForEach-Object { (Get-Item -LiteralPath $_ -Force).Length } | Measure-Object -Sum).Sum)
+  $r.todoBytes = 0
+  $pcFiles = Get-Files $src
+  $diskFiles = Get-Files $target
+  $r.pcFolders = Count-Folders $pcFiles
+  $r.diskFolders = Count-Folders $diskFiles
+  Write-DiskList $pcFiles $diskFiles (@($damaged) + @($state.verifyBad))
+  Set-Space $target 'diskFree' 'diskSize'
   $state.lastSync = $r.lastSync
+  Save-State
+  return $target
+}
+
+# Une fois par mois, le disque est relu en entier et comparé au PC (MD5), par morceaux de 5 Go
+# au plus par passage : la vérification avance tant que le disque est branché, sans bloquer
+# longtemps la copie des nouvelles photos. Un fichier différent est signalé, jamais remplacé.
+function Invoke-Verify([string]$target) {
+  $due = -not $state.verifyDone
+  if (-not $due) {
+    try { $due = ((Get-Date).ToUniversalTime() - [datetime]::Parse($state.verifyDone).ToUniversalTime()).TotalDays -ge 30 } catch { $due = $true }
+  }
+  if (-not $due -and -not $state.verifyStart) { return }
+  if (-not $state.verifyStart) {
+    $state.verifyStart = (Now)
+    $state.verifyCursor = ''
+    $state.verifyBad = @()
+    $state.verifyCount = 0
+  }
+  $pcFiles = Get-Files $src
+  $diskFiles = Get-Files $target
+  # Ordre ordinal, le même que la comparaison avec le curseur : rien n'est sauté ni relu deux fois.
+  $both = [string[]]@($pcFiles.Keys | Where-Object { $diskFiles.ContainsKey($_) })
+  [Array]::Sort($both, [StringComparer]::Ordinal)
+  $r.verifyRunning = $true
+  $r.verifyTotal = $both.Count
+  $budget = [int64]5GB
+  $read = [int64]0
+  $finished = $true
+  foreach ($rel in $both) {
+    if ($state.verifyCursor -and [string]::CompareOrdinal($rel, $state.verifyCursor) -le 0) { continue }
+    if ($read -ge $budget) { $finished = $false; break }
+    $a = Join-Path $src ($rel.Replace('/', '\'))
+    $b = Join-Path $target ($rel.Replace('/', '\'))
+    try {
+      if ($pcFiles[$rel] -ne $diskFiles[$rel] -or
+          (Get-FileHash -LiteralPath $a -Algorithm MD5).Hash -ne (Get-FileHash -LiteralPath $b -Algorithm MD5).Hash) {
+        if ($state.verifyBad.Count -lt 500) { $state.verifyBad = @($state.verifyBad) + $rel }
+      }
+    } catch { }
+    $read += 2 * $pcFiles[$rel]
+    $state.verifyCursor = $rel
+    $state.verifyCount++
+  }
+  if ($finished) {
+    $state.verifyDone = (Now)
+    $state.verifyStart = ''
+    $state.verifyCursor = ''
+    $r.verifyRunning = $false
+    # Les fichiers différents sortent de la liste « aussi sur le disque ».
+    Write-DiskList $pcFiles $diskFiles (@($r.damaged) + @($state.verifyBad))
+  }
+  $r.verifyDone = [Math]::Min($state.verifyCount, $both.Count)
   Save-State
 }
 
 try {
+  Set-Space $src 'pcFree' 'pcSize'
   Invoke-Request
   $r.drives = @(Get-ExternalDrives)
-  Invoke-Sync
+  $target = Invoke-Sync
+  if ($target -and -not $r.syncing) { Invoke-Verify $target }
 } catch {
   $r.syncing = $false
   $r.error = $_.Exception.Message
   $r.errorAt = (Now)
 }
 $r.configured = [bool]$cfg.guid
+$r.verifyAt = [string]$state.verifyDone
+$r.verifyRunning = [bool]$state.verifyStart
+$r.verifyBad = @($state.verifyBad | Select-Object -First 200)
 $r.checkedAt = (Now)
 Write-Report
 '@

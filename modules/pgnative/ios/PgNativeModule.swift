@@ -178,6 +178,11 @@ public final class PgNativeModule: Module {
       }
     }
 
+    // Place libre et taille du disque qui porte le partage connecté, en octets.
+    AsyncFunction("shareSpace") { (promise: Promise) in
+      self.run(promise) { try self.smb.shareSpace() }
+    }
+
     Function("cancel") { self.cancelled.set(true) }
     Function("resetCancel") { self.cancelled.set(false) }
 

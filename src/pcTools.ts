@@ -2,7 +2,7 @@
 // du disque dur externe, carte des mois, et photos ramenées sur le téléphone.
 
 import { connect } from './engine';
-import { DISK_REPORT, DISK_REQUEST, diskRequest, parseDiskReport, type DiskReport } from './diskReport';
+import { DISK_LIST, DISK_REPORT, DISK_REQUEST, diskRequest, parseDiskList, parseDiskReport, type DiskReport } from './diskReport';
 import { fromBase64, takenFromHead, thumbnailFromHead, toBase64, utf8, utf8Encode } from './exif';
 import { forgetGallery, galleryMedia } from './gallery';
 import {
@@ -314,6 +314,42 @@ export async function readDiskReport(pc: PcSettings, password: string, fresh = f
   const report = b64 ? parseDiskReport(utf8(fromBase64(b64))) : null;
   lastReport = { pcId: pc.id, at: Date.now(), report };
   return report;
+}
+
+/**
+ * Les fichiers du PC qui sont aussi sur le disque dur (chemins en minuscules), lus par morceaux de
+ * 1 Mo, ou null si la tâche n'a pas encore écrit la liste.
+ */
+export async function readDiskList(pc: PcSettings, password: string): Promise<Set<string> | null> {
+  await connect(pc, password);
+  const parts: Uint8Array[] = [];
+  for (let offset = 0; offset < 64 * 2 ** 20; offset += 2 ** 20) {
+    const b64 = await readRemote(DISK_LIST, offset, 2 ** 20);
+    if (b64 == null) return offset ? parseDiskList(utf8(concat(parts))) : null;
+    const chunk = fromBase64(b64);
+    parts.push(chunk);
+    if (chunk.length < 2 ** 20) break;
+  }
+  return parseDiskList(utf8(concat(parts)));
+}
+
+function concat(parts: Uint8Array[]): Uint8Array {
+  const out = new Uint8Array(parts.reduce((n, p) => n + p.length, 0));
+  let o = 0;
+  for (const p of parts) {
+    out.set(p, o);
+    o += p.length;
+  }
+  return out;
+}
+
+/** Place libre sur le PC (octets, -1 : inconnu). */
+export async function pcSpace(): Promise<{ free: number; total: number }> {
+  try {
+    return await Pg.shareSpace();
+  } catch {
+    return { free: -1, total: -1 };
+  }
 }
 
 /** Dépose une demande pour la tâche du PC : copier sur ce disque, dans ce dossier, ou arrêter. */

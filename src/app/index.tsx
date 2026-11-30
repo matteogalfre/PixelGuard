@@ -6,6 +6,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { ActivityIndicator, Alert, Platform, Pressable, Text, View } from 'react-native';
 
 import { preview, relocate, runBackup, stop, type BackupResult, type Progress } from '../engine';
+import { spaceProblem } from '../diskReport';
 import { readDiskReport, type DiskReport } from '../pcTools';
 import { diskLine } from '../ui/diskLine';
 import { ago, lang, periodLabel, t } from '../i18n';
@@ -157,10 +158,21 @@ export default function Home() {
   const lastRun = app.history[0];
   const isCustom = !['all', 'thisMonth', 'lastMonth'].includes(app.period.kind);
   const disk = { report: diskReport, ...diskLine(diskReport) };
+  const space = cmp ? spaceProblem(toSendBytes, cmp.space.free, cmp.space.total) : null;
 
   async function backup() {
     if (!configured) return router.push('/pc');
     if (!(await onWifi())) return Alert.alert('Wi-Fi', t.wifiOnly);
+    // Pas assez de place sur le PC : on le dit avant, plutôt que de voir les envois échouer.
+    if (cmp && spaceProblem(toSendBytes, cmp.space.free, cmp.space.total) === 'full') {
+      const go = await new Promise<boolean>((resolve) =>
+        Alert.alert(t.spaceConfirmTitle, t.spaceConfirm(size(cmp.space.free), size(toSendBytes)), [
+          { text: t.cancel, style: 'cancel', onPress: () => resolve(false) },
+          { text: t.spaceSend, onPress: () => resolve(true) },
+        ]),
+      );
+      if (!go) return;
+    }
     setResult(null);
     setSpeeds([]);
     await activateKeepAwakeAsync(KEEP_AWAKE).catch(() => {});
@@ -446,6 +458,8 @@ export default function Home() {
               {cmp.renamed > 0 ? <Alert2 icon="alert" color={C.warn} text={t.cmpRenamed(cmp.renamed)} /> : null}
               {cmp.extraOnPc > 0 ? <Alert2 icon="information" color={C.muted} text={t.cmpExtra(cmp.extraOnPc)} /> : null}
               {!cmp.encrypted ? <Alert2 icon="lock-open-alert" color={C.warn} text={t.cmpNotEncrypted} /> : null}
+              {space === 'full' ? <Alert2 icon="harddisk" color={C.danger} text={t.spaceFull(size(cmp.space.free), size(toSendBytes))} /> : null}
+              {space === 'low' ? <Alert2 icon="harddisk" color={C.warn} text={t.spaceLow(size(cmp.space.free))} /> : null}
             </View>
           ) : null}
         </Card>

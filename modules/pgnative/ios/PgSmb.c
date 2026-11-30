@@ -1122,6 +1122,26 @@ int pgs_write_small(pgs_conn *c, const char *path, const uint8_t *data, size_t l
   return result;
 }
 
+// ------------------------------------------------------------------ Place sur le disque du PC
+
+int pgs_share_space(pgs_conn *c, int64_t *avail, int64_t *total, char *err, size_t errlen) {
+  *avail = 0;
+  *total = 0;
+  if (!pgs_alive(c)) return fail(c, -ENOTCONN, err, errlen);
+  clear_status(c);
+  // Chemin vide : la racine du partage. libsmb2 demande FileFsFullSizeInformation : f_bavail
+  // est la place laissée à ce compte, f_bsize et f_frsize valent tous deux la taille d'une
+  // unité d'allocation (octets par secteur × secteurs par unité).
+  struct smb2_statvfs vfs;
+  memset(&vfs, 0, sizeof(vfs));
+  int rc = smb2_statvfs(c->smb2, "", &vfs);
+  if (rc < 0) return fail(c, rc, err, errlen);
+  uint64_t unit = vfs.f_frsize != 0 ? vfs.f_frsize : vfs.f_bsize;
+  *avail = (int64_t)(vfs.f_bavail * unit);
+  *total = (int64_t)(vfs.f_blocks * unit);
+  return PGS_OK;
+}
+
 // ------------------------------------------------------------------ Nom NetBIOS (UDP 137)
 
 size_t pgs_nbstat_query(uint8_t b[50], uint16_t txid) {
