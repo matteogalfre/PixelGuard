@@ -1,0 +1,54 @@
+name: Publish releases in the evening
+
+# Releases are prepared as drafts and published here, every day at a fixed hour, so their
+# publication time says nothing. A release published outside this window is published again
+# the same way (its files and download counts are kept).
+
+on:
+  schedule:
+    - cron: '0 16 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Publish drafts, re-publish releases out of the window
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -eu
+          hour=$(date -u +%H)
+          if [ "$hour" -lt 16 ] || [ "$hour" -ge 20 ]; then
+            echo "Outside the 16:00-19:59 UTC window, nothing to do."
+            exit 0
+          fi
+          gh api "repos/$REPO/releases?per_page=100" --paginate \
+            -q '.[] | [.id, .tag_name, .draft, .prerelease, (.published_at // "-")] | @tsv' \
+            | sort -t "$(printf '\t')" -k2,2V > releases.tsv
+          changed=0
+          while IFS="$(printf '\t')" read -r id tag draft pre published; do
+            if [ "$draft" = "true" ]; then
+              echo "Publishing draft $tag"
+            else
+              h=$(echo "$published" | cut -c12-13)
+              if [ "$h" -ge 16 ] && [ "$h" -lt 20 ]; then continue; fi
+              echo "Re-publishing $tag (published at $published)"
+              gh api -X PATCH "repos/$REPO/releases/$id" -F draft=true -f make_latest=false > /dev/null
+            fi
+            gh api -X PATCH "repos/$REPO/releases/$id" -F draft=false -f make_latest=false > /dev/null
+            changed=1
+          done < releases.tsv
+          if [ "$changed" = 1 ]; then
+            latest=$(gh api "repos/$REPO/releases?per_page=100" --paginate \
+              -q '.[] | select(.draft == false and .prerelease == false) | .tag_name' | sort -V | tail -1)
+            if [ -n "$latest" ]; then
+              id=$(gh api "repos/$REPO/releases/tags/$latest" -q .id)
+              gh api -X PATCH "repos/$REPO/releases/$id" -f make_latest=true > /dev/null
+              echo "Latest: $latest"
+            fi
+          fi
