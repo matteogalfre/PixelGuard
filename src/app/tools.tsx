@@ -30,6 +30,7 @@ export default function Tools() {
 
   const disk = diskLine(report);
   const rows: Row[] = [
+    { icon: 'image-multiple-outline', title: t.tools.photos, sub: t.tools.photosSub, href: '/photos' },
     { icon: 'harddisk', title: t.tools.disk, sub: disk.text, href: '/disk', color: disk.color },
     { icon: 'content-duplicate', title: t.tools.dups, sub: t.tools.dupsSub, href: '/duplicates' },
     { icon: 'shield-check-outline', title: t.tools.check, sub: t.tools.checkSub, href: '/check' },

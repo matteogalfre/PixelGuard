@@ -51,6 +51,8 @@ Obtainium keeps the app up to date straight from this repository's releases. And
 - [x] Checks the copies on the PC against the fingerprint taken while sending, to spot a damaged or missing file early
 - [x] A month by month map: on the phone, on the PC, on the hard drive
 - [x] Brings photos back from the PC to the phone
+- [x] Browse the photos and videos on the PC month by month, whatever the sorting, and see them big on the phone
+- [x] Shows them on the TV for the whole family (DLNA, Android), and the photos on the phone too, month by month: the phone is the remote, with the next photo already in preview, a strip of the whole month, and a slideshow. Videos play to the end before the next one
 - [x] In English or French
 
 ## Set up the PC (once)
@@ -119,6 +121,7 @@ Encryption costs some speed: the phone encrypts every packet and the PC decrypts
 - The app remembers the name your PC announces when you pair it, and checks it before every sign-in. A device that answers at the same address under another name (a hotel or a friend's Wi-Fi) gets neither your user name nor the answer to your password.
 - Your password never travels in the clear, and it's stored encrypted in the Android Keystore. Use a long one: anyone on your network who captures a sign-in could try to guess it offline.
 - Nothing is deleted from the phone without a byte by byte check and Android's own confirmation, and it goes to the trash first.
+- On the TV, the phone hands over only the photo or video you're showing, and only to the TV you picked: no other device on the network can ask for it. The TV never gets your PC password, the phone reads the file and passes it along.
 
 ## Run it from source
 
@@ -171,6 +174,7 @@ Send `build/PixelGuard.ipa` to the iPhone (AirDrop, Files), then open SideStore,
 - **iCloud "Optimize iPhone Storage"**: photos that only live in iCloud are downloaded by iOS from iCloud before being sent to the PC. That's the only time anything leaves your home network, and it's between your iPhone and Apple.
 - **Freeing up space**: iOS asks for confirmation, then puts the photos in Recently Deleted (30 days). A photo only goes if all its files (photo, Live Photo video, edited version) were read back and match.
 - Encryption is SMB 3 with AES-CCM, using the iPhone's hardware AES.
+- Photos on the PC can be browsed and seen big, but showing them on the TV is Android only for now.
 
 ## Feedback and contributions
 

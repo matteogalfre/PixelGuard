@@ -1,0 +1,50 @@
+import { useEffect, useState } from 'react';
+import { View, type StyleProp, type ViewStyle } from 'react-native';
+
+import { isVideo, pcThumbnail, type PcFile } from '../pcTools';
+import { Icon, Thumb } from './kit';
+
+// Les vignettes se lisent sur le PC (64 Ko chacune) : 4 à la fois au plus, et seulement pour les
+// cases encore à l'écran quand vient leur tour (un mois de 500 photos ne lance pas 500 lectures).
+let active = 0;
+const waiting: (() => void)[] = [];
+
+async function limited<T>(fn: () => Promise<T>, wanted: () => boolean): Promise<T | null> {
+  if (active >= 4) await new Promise<void>((r) => waiting.push(r));
+  if (!wanted()) {
+    waiting.shift()?.();
+    return null;
+  }
+  active++;
+  try {
+    return await fn();
+  } finally {
+    active--;
+    waiting.shift()?.();
+  }
+}
+
+/** La vignette d'un fichier du PC (rangée dans son EXIF), ou `uri` si on a déjà mieux. */
+export function PcThumb({ file, size, uri, radius = 10, style }: { file: PcFile; size: number | `${number}%`; uri?: string | null; radius?: number; style?: StyleProp<ViewStyle> }) {
+  const [thumb, setThumb] = useState<string | null>(null);
+  useEffect(() => {
+    if (uri) return;
+    let alive = true;
+    limited(() => pcThumbnail(file.path), () => alive)
+      .then((u) => alive && u && setThumb(u))
+      .catch(() => {});
+    return () => {
+      alive = false;
+    };
+  }, [file.path, uri]);
+  return (
+    <View>
+      <Thumb uri={uri ?? thumb ?? undefined} size={size} radius={radius} style={style} />
+      {isVideo(file.name) ? (
+        <View style={{ position: 'absolute', left: 6, bottom: 6 }}>
+          <Icon name="play-circle" size={20} color="#FFFFFF" />
+        </View>
+      ) : null}
+    </View>
+  );
+}

@@ -153,3 +153,26 @@ test('liste « aussi sur le disque » et nouveaux champs du bilan', () => {
   assert.deepEqual(r?.verifyBad, ['a.jpg']);
   assert.equal(r?.missingBytes, 3e9);
 });
+
+test('photos du PC : mois réunis quel que soit le rangement, autres dossiers à part', async () => {
+  const { groupPcFolders, shotKeyFromName, sortShots } = await import('../src/logic.ts');
+  const g = groupPcFolders([
+    { rel: '2026 Novembre', count: 10 },
+    { rel: 'Camera/2026 Novembre', count: 3 },
+    { rel: 'Vidéos/2026/11 Novembre', count: 2 },
+    { rel: '2025 December', count: 4 },
+    { rel: '2026', count: 7 },
+    { rel: '', count: 1 },
+    { rel: 'Vide', count: 0 },
+  ]);
+  assert.deepEqual(g.map((x) => [x.key, x.label, x.count]), [[202611, '', 15], [202512, '', 4], [0, '2026', 7], [0, '', 1]]);
+  assert.equal(g[0].folders.length, 3);
+
+  assert.equal(shotKeyFromName('IMG_20261105_143012.jpg'), 20261105143012);
+  assert.equal(shotKeyFromName('PXL_20261105_143012345.jpg'), 20261105143012);
+  assert.equal(shotKeyFromName('IMG-20261105-WA0001.jpg'), 20261105000000);
+  assert.equal(shotKeyFromName('2026-11-05 14.30.12.heic'), 20261105143012);
+  assert.equal(shotKeyFromName('DSC01234.JPG'), 0);
+  const sorted = sortShots([{ name: 'DSC2.JPG' }, { name: 'VID_20261105_090000.mp4' }, { name: 'IMG_20261104_235959.jpg' }, { name: 'DSC10.JPG' }]);
+  assert.deepEqual(sorted.map((f) => f.name), ['IMG_20261104_235959.jpg', 'VID_20261105_090000.mp4', 'DSC2.JPG', 'DSC10.JPG']);
+});

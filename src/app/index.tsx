@@ -13,6 +13,7 @@ import { ago, lang, periodLabel, t } from '../i18n';
 import { folderFor, humanBytes, humanDuration, joinPath, typicalRate } from '../logic';
 import { errorCode, errorMessage, isDemo, Pg } from '../native';
 import { useApp } from '../state';
+import { tvAvailable } from '../tv';
 import { Logo } from '../ui/Logo';
 import { Bar, C, Card, DoneCheck, Dot, F, Icon, IconButton, MainButton, Ring, Screen, Segmented, Sparkline, success, t as ty, tap, Thumb } from '../ui/kit';
 
@@ -471,6 +472,17 @@ export default function Home() {
           <View style={{ flex: 1 }}>
             <Text style={ty.h3}>{t.freeRow}</Text>
             <Text style={ty.small}>{t.freeRowSub(size(stats.savedBytes))}</Text>
+          </View>
+          <Icon name="chevron-right" size={22} color={C.muted} />
+        </Card>
+      ) : null}
+
+      {tvAvailable ? (
+        <Card onPress={() => router.push('/phone-photos')} style={{ flexDirection: 'row', alignItems: 'center', gap: 14 }}>
+          <Icon name="television-play" size={24} color={C.accent} />
+          <View style={{ flex: 1, gap: 2 }}>
+            <Text style={ty.h3}>{t.tools.tvRow}</Text>
+            <Text style={ty.small} numberOfLines={2}>{t.tools.tvRowSub}</Text>
           </View>
           <Icon name="chevron-right" size={22} color={C.muted} />
         </Card>

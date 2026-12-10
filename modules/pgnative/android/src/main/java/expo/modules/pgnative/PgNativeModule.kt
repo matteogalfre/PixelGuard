@@ -77,7 +77,7 @@ class ServedPage : Record {
   @Field var download: String = ""
 }
 
-private class PgError(code: String, message: String) : CodedException(code, message, null)
+internal class PgError(code: String, message: String) : CodedException(code, message, null)
 
 // Le natif de PixelGuard : galerie (MediaStore), dossier partagé du PC (SMB 2/3, cœur dans
 // SmbCore.java), découverte des PC du réseau, vérification octet par octet et corbeille Android.
@@ -100,6 +100,7 @@ class PgNativeModule : Module() {
   private var wifiLockPerf: WifiManager.WifiLock? = null
 
   private val httpLock = Any()
+  private val tv by lazy { TvCast({ context }, { ensureShare() }, { maxRead }) }
 
   private val context: Context
     get() = appContext.reactContext ?: throw PgError("NO_CONTEXT", "Contexte Android indisponible")
@@ -368,7 +369,43 @@ class PgNativeModule : Module() {
       }
     }
 
+    // ---------- Les photos du PC sur la télé (DLNA)
+
+    AsyncFunction("tvSearch") Coroutine { timeoutMs: Int ->
+      withContext(Dispatchers.IO) {
+        val own = wifi()?.let { ownIpv4(it.second) } ?: throw PgError("NO_WIFI", "Pas de Wi-Fi")
+        TvCast.search(context, own, timeoutMs)
+      }
+    }
+
+    AsyncFunction("tvHttp") Coroutine { url: String, method: String, headers: Map<String, String>, body: String, timeoutMs: Int ->
+      withContext(Dispatchers.IO) { TvCast.http(wifi()?.first, url, method, headers, body, timeoutMs.coerceIn(1000, 15000)) }
+    }
+
+    AsyncFunction("tvStart") Coroutine { tvIp: String ->
+      withContext(Dispatchers.IO) {
+        val own = wifi()?.let { ownIpv4(it.second) } ?: throw PgError("NO_WIFI", "Pas de Wi-Fi")
+        tv.start(own, tvIp)
+      }
+    }
+
+    AsyncFunction("tvPrepare") Coroutine { path: String, size: Double, video: Boolean ->
+      withContext(Dispatchers.IO) { guard { tv.prepare(path, size.toLong(), video) } }
+    }
+
+    AsyncFunction("tvPrepareLocal") Coroutine { uri: String, size: Double, video: Boolean ->
+      withContext(Dispatchers.IO) { tv.prepareLocal(uri, size.toLong(), video) }
+    }
+
+    AsyncFunction("tvStop") Coroutine { ->
+      withContext(Dispatchers.IO) {
+        tv.stop()
+        true
+      }
+    }
+
     OnDestroy {
+      try { tv.stop() } catch (_: Exception) {}
       synchronized(httpLock) { http?.stop() }
       holdWifi(false)
       TransferService.onStopRequested = null

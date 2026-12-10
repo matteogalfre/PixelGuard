@@ -7,20 +7,24 @@ import { fromBase64, takenFromHead, thumbnailFromHead, toBase64, utf8, utf8Encod
 import { forgetGallery, galleryMedia } from './gallery';
 import {
   folderFor,
+  groupPcFolders,
+  isMediaName,
   joinPath,
   keepKind,
   monthOfFolder,
   quarantinePath,
   recommendKeep,
   retryOnce,
+  sortShots,
   yearMonthFromName,
   yearMonthOf,
   type DupReason,
+  type FolderGroup,
   type Kinds,
   type Lang,
   type Sorting,
 } from './logic';
-import { t } from './i18n';
+import { shortMonth, t } from './i18n';
 import { errorCode, errorMessage, Pg } from './native';
 import { loadIndex, patchIndex, type CopyIndex, type PcSettings } from './store';
 
@@ -505,3 +509,87 @@ export async function restoreToPhone(opts: {
   }
   return { done, errors, cancelled: stopRequested };
 }
+
+// ---------------------------------------------------------------- photos du PC, mois par mois
+
+/** Les photos de chaque dossier lu, pour ouvrir un mois sans relire le PC. */
+const folderFiles = new Map<string, PcFile[]>();
+
+const relOf = (root: string, dir: string) => (dir === root ? '' : root ? dir.slice(root.length).replace(/^\//, '') : dir);
+
+/**
+ * Les mois (et autres dossiers) qui ont des photos sur le PC, en lisant le dossier de sauvegarde
+ * sur 4 niveaux au plus, 4 dossiers à la fois.
+ */
+export async function pcPhotoGroups(pc: PcSettings, password: string): Promise<FolderGroup[]> {
+  begin();
+  await connect(pc, password);
+  const root = pc.folder;
+  folderFiles.clear();
+  const found: { rel: string; count: number }[] = [];
+  let queue: { dir: string; depth: number }[] = [{ dir: root, depth: 0 }];
+  while (queue.length && !stopRequested) {
+    const next: { dir: string; depth: number }[] = [];
+    await pool(queue, 4, async ({ dir, depth }) => {
+      const entries = await again(() => Pg.list(dir));
+      const files = entries
+        .filter((e) => !e.dir && !technical(e.name) && isMediaName(e.name))
+        .map((e) => ({ path: joinPath(dir, e.name), name: e.name, size: e.size }));
+      if (files.length) {
+        folderFiles.set(dir, files);
+        found.push({ rel: relOf(root, dir), count: files.length });
+      }
+      if (depth < 4) {
+        for (const e of entries) {
+          if (e.dir && !/^_doublons$/i.test(e.name) && !e.name.startsWith('.')) next.push({ dir: joinPath(dir, e.name), depth: depth + 1 });
+        }
+      }
+    });
+    queue = next;
+  }
+  if (stopRequested) throw cancelled();
+  return groupPcFolders(found);
+}
+
+/** Les photos et vidéos d'un groupe, dans l'ordre où elles ont été prises. */
+export async function groupFiles(pc: PcSettings, password: string, g: FolderGroup): Promise<PcFile[]> {
+  const root = pc.folder;
+  const all: PcFile[] = [];
+  for (const rel of g.folders) {
+    const dir = rel ? joinPath(root, rel) : root;
+    let files = folderFiles.get(dir);
+    if (!files) {
+      await connect(pc, password);
+      const entries = await again(() => Pg.list(dir));
+      files = entries
+        .filter((e) => !e.dir && !technical(e.name) && isMediaName(e.name))
+        .map((e) => ({ path: joinPath(dir, e.name), name: e.name, size: e.size }));
+      folderFiles.set(dir, files);
+    }
+    all.push(...files);
+  }
+  return sortShots(all);
+}
+
+/** Un fichier du PC prêt pour la télé (et pour le téléphone) : photo réduite, ou vidéo lue au fil de l'eau. */
+export async function prepareForTv(pc: PcSettings, password: string, f: PcFile) {
+  const prep = Pg.tvPrepare;
+  if (!prep) throw Object.assign(new Error('Indisponible'), { code: 'UNSUPPORTED' });
+  try {
+    return await again(() => prep(f.path, f.size, isVideo(f.name)));
+  } catch (e) {
+    if (errorCode(e) !== 'NOT_CONNECTED') throw e;
+    await connect(pc, password);
+    return prep(f.path, f.size, isVideo(f.name));
+  }
+}
+
+let lastGroups: FolderGroup[] = [];
+/** Les groupes lus en dernier, pour ouvrir un mois depuis son écran. */
+export const rememberGroups = (g: FolderGroup[]) => {
+  lastGroups = g;
+};
+export const rememberedGroup = (i: number): FolderGroup | null => lastGroups[i] ?? null;
+
+/** Le nom d'un groupe : « nov. 2026 », ou le dossier (« 2026 », « Vacances »). */
+export const groupName = (g: FolderGroup) => (g.key ? shortMonth(g.key) : g.label || t.tools.photosRoot);

@@ -596,6 +596,25 @@ public final class SmbCore {
   }
 
   /**
+   * Ouvre un fichier du PC en lecture, pour le lire par morceaux (vidéo passée à la télé). Null
+   * s'il n'existe pas. À refermer par l'appelant.
+   */
+  public static File openRead(DiskShare share, String path) {
+    try {
+      return share.openFile(smbPath(path), EnumSet.of(AccessMask.GENERIC_READ), null,
+          SMB2ShareAccess.ALL, SMB2CreateDisposition.FILE_OPEN, null);
+    } catch (SMBApiException e) {
+      if (notFound(e)) return null;
+      throw e;
+    }
+  }
+
+  /** Au plus `len` octets à partir de `offset` d'un fichier ouvert par openRead. */
+  public static int readOpen(File file, byte[] buf, long offset, int len) {
+    return readAt(file, buf, offset, len);
+  }
+
+  /**
    * Déplace un fichier dans le partage (dossiers de `to` créés au besoin), sans jamais écraser :
    * Exists si `to` est déjà pris.
    */

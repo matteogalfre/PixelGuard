@@ -22,7 +22,8 @@ i=0; until { nc -z 127.0.0.1 4445 && nc -z 127.0.0.1 4446; } 2>/dev/null || [ $i
 rm -rf "$W/share/Tel"
 CP=$(ls $W/jars/*.jar | tr '\n' ':')
 SRC=../android/src/main/java/expo/modules/pgnative
-"${JAVA_HOME:+$JAVA_HOME/bin/}javac" -d $W/out -cp "$CP" $SRC/SmbCore.java $SRC/HybridSecurityProvider.java $SRC/MiniServer.java CoreTest.java NbParse.java HttpTest.java
+"${JAVA_HOME:+$JAVA_HOME/bin/}javac" -d $W/out -cp "$CP" $SRC/SmbCore.java $SRC/HybridSecurityProvider.java $SRC/MiniServer.java $SRC/TvServer.java CoreTest.java NbParse.java HttpTest.java TvTest.java
 "${JAVA_HOME:+$JAVA_HOME/bin/}java" -cp "$CP$W/out" CoreTest "$W/share" $SERVER2 2>&1 | grep -v SLF4J
 "${JAVA_HOME:+$JAVA_HOME/bin/}java" -cp "$CP$W/out" NbParse
 "${JAVA_HOME:+$JAVA_HOME/bin/}java" -cp "$CP$W/out" HttpTest ../../../tools/PixelGuard-PC.cmd
+"${JAVA_HOME:+$JAVA_HOME/bin/}java" -cp "$CP$W/out" TvTest

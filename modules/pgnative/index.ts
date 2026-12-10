@@ -43,6 +43,11 @@ export type SpeedResult = {
   maxWrite: number;
 };
 
+/** Une télé (lecteur DLNA) qui a répondu sur le Wi-Fi : l'adresse de sa description. */
+export type TvAnswer = { location: string; address: string };
+/** Un fichier du PC prêt pour la télé : `uri` est la photo préparée (null pour une vidéo). */
+export type TvMedia = { token: string; uri: string | null; mime: string; size: number; width: number; height: number };
+
 /** Une page du petit serveur : chemin (« / »), type, contenu, nom de fichier si à télécharger. */
 export type ServedPage = { path: string; type: string; body: string; download: string };
 
@@ -113,6 +118,23 @@ export type PgApi = {
    */
   startPrepServer?(pages: ServedPage[]): Promise<{ ip: string | null; port: number }>;
   stopPrepServer?(): Promise<boolean>;
+  /** Android seulement : cherche les télés (DLNA) sur le Wi-Fi. */
+  tvSearch?(timeoutMs: number): Promise<TvAnswer[]>;
+  /**
+   * Android seulement : une requête HTTP vers la télé (réseau local seulement, par le Wi-Fi).
+   * Faite par le natif : l'appli n'a pas le droit au HTTP en clair.
+   */
+  tvHttp?(url: string, method: 'GET' | 'POST', headers: Record<string, string>, body: string, timeoutMs: number): Promise<{ status: number; body: string }>;
+  /** Android seulement : le serveur qui passe les fichiers à la télé, ouvert à la seule adresse `tvIp`. */
+  tvStart?(tvIp: string): Promise<{ ip: string; port: number }>;
+  /**
+   * Android seulement : une photo est lue sur le PC et réduite à la taille d'un écran 4K (JPEG) ;
+   * une vidéo est lue sur le PC au fil de la lecture. Servi à l'adresse /m/<token>.
+   */
+  tvPrepare?(path: string, size: number, video: boolean): Promise<TvMedia>;
+  /** Android seulement : pareil pour une photo ou une vidéo du téléphone (son uri de la galerie). */
+  tvPrepareLocal?(uri: string, size: number, video: boolean): Promise<TvMedia>;
+  tvStop?(): Promise<boolean>;
   saveText(name: string, text: string): Promise<boolean>;
   loadText(name: string): Promise<string | null>;
   addListener(event: 'onProgress', cb: (e: { id: string; bytes: number }) => void): { remove(): void };

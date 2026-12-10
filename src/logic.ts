@@ -480,3 +480,62 @@ export function monthOfFolder(rel: string): number | null {
   }
   return null;
 }
+
+// ---------------------------------------------------------------- photos du PC, mois par mois
+
+const MEDIA_NAME = /\.(jpe?g|png|heic|heif|webp|gif|dng|mp4|mov|m4v|3gp|3g2|mkv|webm|avi)$/i;
+
+/** Une photo ou une vidéo (d'après l'extension). */
+export const isMediaName = (name: string) => MEDIA_NAME.test(name);
+
+/**
+ * L'heure de prise de vue écrite dans le nom (IMG_20261105_143012, PXL_20261105_143012345,
+ * IMG-20261105-WA0001, 2026-11-05 14.30.12) en un nombre qui se trie (20261105143012), 0 sinon.
+ */
+export function shotKeyFromName(name: string): number {
+  const base = name.split('/').pop() ?? name;
+  const m = /(?:^|\D)((?:19|20)\d{2})[-_.]?(0[1-9]|1[0-2])[-_.]?(0[1-9]|[12]\d|3[01])(?:[ _T.-]?([01]\d|2[0-3])[-_.:]?([0-5]\d)[-_.:]?([0-5]\d))?/.exec(base);
+  if (!m) return 0;
+  const n = (i: number) => Number(m[i] ?? 0);
+  return n(1) * 1e10 + n(2) * 1e8 + n(3) * 1e6 + n(4) * 1e4 + n(5) * 100 + n(6);
+}
+
+/** Dans l'ordre où elles ont été prises (d'après le nom), celles sans date à la fin, par nom. */
+export function sortShots<T extends { name: string }>(files: T[]): T[] {
+  const key = new Map(files.map((f) => [f, shotKeyFromName(f.name)]));
+  return [...files].sort((a, b) => {
+    const ka = key.get(a) ?? 0;
+    const kb = key.get(b) ?? 0;
+    if (ka && kb && ka !== kb) return ka - kb;
+    if (!ka !== !kb) return ka ? -1 : 1;
+    return a.name.localeCompare(b.name, undefined, { numeric: true });
+  });
+}
+
+/** Un groupe de dossiers du PC à regarder ensemble : un mois (`key` 202611), ou un autre dossier (`key` 0). */
+export type FolderGroup = { key: number; label: string; folders: string[]; count: number };
+
+/**
+ * Regroupe les dossiers du PC qui ont des photos (chemins relatifs au dossier de sauvegarde) :
+ * un groupe par mois, quel que soit le rangement (« 2026 Novembre », « 2026/11 Novembre »,
+ * « Camera/2026 Novembre », « Photos/… » et « Vidéos/… » réunis), du plus récent au plus
+ * ancien ; puis chaque autre dossier pour lui-même (« 2026 », « Vacances », la racine « »).
+ */
+export function groupPcFolders(folders: { rel: string; count: number }[]): FolderGroup[] {
+  const months = new Map<number, FolderGroup>();
+  const others: FolderGroup[] = [];
+  for (const f of folders) {
+    if (f.count <= 0) continue;
+    const k = monthOfFolder(f.rel);
+    if (k) {
+      const g = months.get(k) ?? { key: k, label: '', folders: [], count: 0 };
+      g.folders.push(f.rel);
+      g.count += f.count;
+      months.set(k, g);
+    } else {
+      others.push({ key: 0, label: f.rel, folders: [f.rel], count: f.count });
+    }
+  }
+  others.sort((a, b) => b.label.localeCompare(a.label, undefined, { numeric: true }));
+  return [...[...months.values()].sort((a, b) => b.key - a.key), ...others];
+}
