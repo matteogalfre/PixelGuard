@@ -417,6 +417,15 @@ class PgNativeModule : Module() {
 
     Function("tvCancel") { tv.cancelVideo() }
 
+    AsyncFunction("tvBufferLocal") Coroutine { uri: String, size: Double ->
+      withContext(Dispatchers.IO) { tv.bufferLocal(uri, size.toLong()) }
+    }
+
+    // L'image d'une vidéo du PC, lue sur le PC par morceaux (sans copier la vidéo), gardée en cache.
+    AsyncFunction("pcVideoThumb") Coroutine { path: String, size: Double, px: Int ->
+      withContext(Dispatchers.IO) { guard { pcVideoThumb(path, size.toLong(), px.coerceIn(64, 1024)) } }
+    }
+
     AsyncFunction("tvPrepareLocal") Coroutine { uri: String, size: Double, video: Boolean ->
       withContext(Dispatchers.IO) { tv.prepareLocal(uri, size.toLong(), video) }
     }
@@ -1117,6 +1126,21 @@ class PgNativeModule : Module() {
     val local = expectedMd5.ifBlank { openOriginal(uri).use { SmbCore.md5(it, cancel) } }
     val remote = SmbCore.md5Remote(ensureShare(), remotePath, size, maxRead, cancel)
     return mapOf("same" to (local == remote), "local" to local, "remote" to remote, "missing" to (remote == null))
+  }
+
+  /** Vignette d'une vidéo du PC (une image vers 1 s), gardée en cache par chemin et taille. */
+  private fun pcVideoThumb(path: String, size: Long, px: Int): String? {
+    val dir = File(context.cacheDir, "pg-thumbs").apply { mkdirs() }
+    val key = java.security.MessageDigest.getInstance("SHA-1").digest("pc|$path|$size".toByteArray())
+      .joinToString("") { "%02x".format(it) }
+    val out = File(dir, "$key-$px.jpg")
+    if (out.isFile && out.length() > 0) return Uri.fromFile(out).toString()
+    val src = TvConvert.openPc(ensureShare(), path, size, maxRead)
+    try {
+      return if (TvConvert.thumbnail({ it.setDataSource(src) }, px, out)) Uri.fromFile(out).toString() else null
+    } finally {
+      src.close()
+    }
   }
 
   /** Vignette d'un média de la galerie, gardée en cache (un fichier JPEG par média et par taille). */

@@ -181,6 +181,20 @@ internal class TvCast(
       remember(token, Remote(path, size, mime))
       return mapOf("token" to token, "uri" to null, "mime" to mime, "size" to size.toDouble(), "width" to 0, "height" to 0, "buffered" to false)
     }
+    // Tournée par un drapeau, ou en HEVC : la télé l'afficherait aplatie ou saccadée. On la copie
+    // puis on la convertit (la place pour la copie et la conversion, plus la marge).
+    val probe = TvConvert.openPc(share(), path, size, maxRead()).let { src ->
+      try { TvConvert.probe { it.setDataSource(src) } } finally { src.close() }
+    }
+    if (TvConvert.needsConvert(probe) && folder.usableSpace >= 2 * size + margin) {
+      return convertJob(token, gen, source, size) { onCopy ->
+        val src = File(folder, "$token-src." + path.substringAfterLast('.', "mp4").lowercase().take(5))
+        FileOutputStream(src).use { stream ->
+          SmbCore.download(share(), path, size, maxRead(), stream, { n -> onCopy(n) }, { videoGen != gen })
+        }
+        src
+      }
+    }
     val ext = path.substringAfterLast('.', "mp4").lowercase().take(5)
     val out = File(folder, "$token.$ext")
     // Pris ici : sans connexion au PC, l'erreur remonte tout de suite à l'appli (elle se reconnecte).
@@ -217,6 +231,75 @@ internal class TvCast(
       }
     }, "pg-tv-copie").start()
     return mapOf("token" to token, "uri" to null, "mime" to mime, "size" to size.toDouble(), "width" to 0, "height" to 0, "buffered" to true, "have" to 0.0)
+  }
+
+  /**
+   * Convertit une vidéo pour la télé, en arrière-plan. `fetch` rend le fichier à convertir (la
+   * copie d'une vidéo du PC, en rapportant ses octets), ou null pour convertir `input` directement
+   * (une vidéo de la galerie). Progression (événement « tv ») ramenée à `size` : la copie compte
+   * pour 30 %, la conversion pour le reste ; `size` à la fin, -1 si elle échoue. Le jeton n'est
+   * servi qu'une fois la conversion finie.
+   */
+  private fun convertJob(token: String, gen: Int, source: String, size: Long, input: android.net.Uri? = null, fetch: ((onCopy: (Long) -> Unit) -> File)? = null): Map<String, Any?> {
+    val out = File(dir(), "$token-tele.mp4")
+    Thread({
+      var src: File? = null
+      var last = 0L
+      fun report(bytes: Long) {
+        val now = System.currentTimeMillis()
+        if (now - last >= 250) {
+          last = now
+          progress(bytes)
+        }
+      }
+      try {
+        val copyShare = if (fetch != null) 0.3 else 0.0
+        val from = if (fetch != null) {
+          val copied = fetch { n -> report((n * copyShare).toLong()) }
+          src = copied
+          android.net.Uri.fromFile(copied)
+        } else input!!
+        TvConvert.convert(context(), from, out, { videoGen != gen }) { pct ->
+          report(((copyShare + (1 - copyShare) * pct / 100.0) * size).toLong().coerceAtMost(size - 1))
+        }
+        src?.delete()
+        synchronized(lock) {
+          if (videoGen != gen) throw SmbCore.Cancelled()
+          remember(token, Local(out, "video/mp4", true, source))
+        }
+        progress(size)
+      } catch (e: Exception) {
+        src?.delete()
+        out.delete()
+        if (videoGen == gen) progress(-1)
+      }
+    }, "pg-tv-conversion").start()
+    return mapOf("token" to token, "uri" to null, "mime" to "video/mp4", "size" to size.toDouble(), "width" to 0, "height" to 0, "buffered" to true, "convert" to true, "have" to 0.0)
+  }
+
+  /**
+   * Une vidéo du téléphone pour la télé : convertie si la télé l'afficherait mal (tournée, HEVC),
+   * sinon servie telle quelle depuis la galerie (« buffered » à false : rien à attendre).
+   */
+  fun bufferLocal(uriString: String, size: Long): Map<String, Any?> {
+    val uri = android.net.Uri.parse(uriString)
+    if (uri.scheme != "content" || uri.authority != "media") throw PgError("TV", "Pas une vidéo de la galerie")
+    val source = "$uriString|$size"
+    synchronized(lock) {
+      entries.entries.firstOrNull { (_, e) -> e is Local && e.video && e.source == source && e.file.isFile }?.let { (t, e) ->
+        val f = (e as Local).file
+        return mapOf("token" to t, "uri" to null, "mime" to e.mime, "size" to f.length().toDouble(), "width" to 0, "height" to 0, "buffered" to true, "have" to f.length().toDouble())
+      }
+    }
+    val probe = TvConvert.probe { it.setDataSource(context(), uri, null) }
+    val folder = dir()
+    val margin = max(1L shl 30, folder.totalSpace / 10)
+    if (!TvConvert.needsConvert(probe) || folder.usableSpace < size + margin) {
+      return prepareLocal(uriString, size, true) + mapOf("buffered" to false)
+    }
+    val gen = synchronized(lock) { ++videoGen }
+    val token = UUID.randomUUID().toString().replace("-", "")
+    return convertJob(token, gen, source, size, input = uri)
   }
 
   /**

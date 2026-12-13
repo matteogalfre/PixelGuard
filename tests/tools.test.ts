@@ -83,6 +83,13 @@ test('mois d’un dossier : « 2026 Novembre », « 2026 November », « 2026/11
   assert.equal(monthOfFolder('Vacances'), null);
   assert.equal(monthOfFolder('2026 Novembre/La Réunion'), 202611, 'sous-dossier rangé dans un mois');
   assert.equal(monthOfFolder('Tel/2026/11 Novembre/Maurice/Plage'), 202611);
+  assert.equal(monthOfFolder('2025 Juin Maroc'), 202506, 'un lieu après le mois');
+  assert.equal(monthOfFolder('2024 Novembre Dubai'), 202411);
+  assert.equal(monthOfFolder('2025 Aout'), 202508, 'sans accent');
+  assert.equal(monthOfFolder('2026 Fevrier'), 202602);
+  assert.equal(monthOfFolder('snap/memories/2024 juillet'), 202407);
+  assert.equal(monthOfFolder('2026 Vacances'), null);
+  assert.equal(monthOfFolder('2026 Marsupilami'), null, 'un mot qui commence comme un mois');
 });
 
 test('bilan du disque : lu tel que PowerShell l’écrit, refusé sinon', () => {

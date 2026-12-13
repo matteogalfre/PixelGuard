@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { View, type StyleProp, type ViewStyle } from 'react-native';
 
-import { isVideo, pcThumbnail, type PcFile, type PcThumbnail } from '../pcTools';
+import { isVideo, pcThumbnail, pcVideoThumbnail, type PcFile, type PcThumbnail } from '../pcTools';
 import { Icon, Thumb } from './kit';
 
 // Les vignettes se lisent sur le PC (64 Ko chacune) : 4 à la fois au plus, et seulement pour les
@@ -30,13 +30,17 @@ export function PcThumb({ file, size, uri, radius = 10, style }: { file: PcFile;
   useEffect(() => {
     if (uri) return;
     let alive = true;
-    limited(() => pcThumbnail(file.path), () => alive)
+    // Une vidéo : une image tirée de la vidéo, lue sur le PC (le téléphone la garde ensuite).
+    const load = isVideo(file.name)
+      ? () => pcVideoThumbnail(file).then((u) => (u ? { uri: u, rotate: 0 } : null))
+      : () => pcThumbnail(file.path);
+    limited(load, () => alive)
       .then((u) => alive && u && setThumb(u))
       .catch(() => {});
     return () => {
       alive = false;
     };
-  }, [file.path, uri]);
+  }, [file.path, file.name, file.size, uri]);
   return (
     <View>
       {/* `uri` (déjà préparée) est droite ; la vignette EXIF demande parfois un quart de tour. */}

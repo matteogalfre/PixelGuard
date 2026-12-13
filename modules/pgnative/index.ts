@@ -139,8 +139,16 @@ export type PgApi = {
    * `have` : octets déjà copiés (une copie reprise). `buffered` à false : pas la place, lue sur le
    * PC au fil de l'eau. Une nouvelle vidéo, ou tvCancel, arrête la copie.
    */
-  tvBufferVideo?(path: string, size: number): Promise<TvMedia & { buffered: boolean; have?: number }>;
+  tvBufferVideo?(path: string, size: number): Promise<TvMedia & { buffered: boolean; convert?: boolean; have?: number }>;
   tvCancel?(): void;
+  /**
+   * Android seulement : une vidéo du téléphone pour la télé. Tournée par un drapeau ou en HEVC, elle
+   * est convertie en arrière-plan (`convert`, progression « tv » comme tvBufferVideo) ; sinon servie
+   * telle quelle (`buffered` à false).
+   */
+  tvBufferLocal?(uri: string, size: number): Promise<TvMedia & { buffered: boolean; convert?: boolean; have?: number }>;
+  /** Android seulement : l'image d'une vidéo du PC (fichier JPEG local, vers `px` pixels), ou null. */
+  pcVideoThumb?(path: string, size: number, px: number): Promise<string | null>;
   /** Android seulement : pareil pour une photo ou une vidéo du téléphone (son uri de la galerie). */
   tvPrepareLocal?(uri: string, size: number, video: boolean): Promise<TvMedia>;
   tvStop?(): Promise<boolean>;

@@ -127,7 +127,7 @@ export async function show(d: TvDevice, item: TvItem): Promise<void> {
   const meta =
     '<DIDL-Lite xmlns="urn:schemas-upnp-org:metadata-1-0/DIDL-Lite/" xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:upnp="urn:schemas-upnp-org:metadata-1-0/upnp/" xmlns:dlna="urn:schemas-dlna-org:metadata-1-0/">' +
     `<item id="0" parentID="-1" restricted="1"><dc:title>${esc(item.title)}</dc:title><upnp:class>${cls}</upnp:class>` +
-    `<res protocolInfo="http-get:*:${item.mime}:${flags}" size="${Math.round(item.size)}">${esc(item.url)}</res></item></DIDL-Lite>`;
+    `<res protocolInfo="http-get:*:${item.mime}:${flags}"${item.size > 0 ? ` size="${Math.round(item.size)}"` : ''}>${esc(item.url)}</res></item></DIDL-Lite>`;
   // Une vidéo en cours se coupe d'abord ; pour une photo, certaines télés refusent Stop : sans gravité.
   await soap(d.avt, 'Stop', { InstanceID: 0 }).catch(() => {});
   await soap(d.avt, 'SetAVTransportURI', { InstanceID: 0, CurrentURI: item.url, CurrentURIMetaData: meta });

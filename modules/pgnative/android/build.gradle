@@ -23,4 +23,9 @@ dependencies {
   // Lecture du QR affiché par le PC (Apache-2.0) : ZXing, sans services Google ni envoi de
   // statistiques (expo-camera passe par ML Kit sur Android, qui en envoie).
   implementation 'com.journeyapps:zxing-android-embedded:4.3.0'
+  // Conversion des vidéos pour la télé (rotation appliquée, H.264) avec l'encodeur du téléphone.
+  // Même version que la lecture vidéo d'expo-video : les modules Media3 vont ensemble.
+  implementation 'androidx.media3:media3-transformer:1.9.0'
+  implementation 'androidx.media3:media3-effect:1.9.0'
+  implementation 'androidx.media3:media3-common:1.9.0'
 }

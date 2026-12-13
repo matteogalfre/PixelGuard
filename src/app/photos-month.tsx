@@ -45,7 +45,7 @@ export default function PhotosMonth() {
         keyExtractor={(f) => f.path}
         numColumns={3}
         columnWrapperStyle={{ gap: GAP }}
-        contentContainerStyle={{ gap: GAP, paddingBottom: 40 }}
+        contentContainerStyle={{ gap: GAP, paddingBottom: 110 }}
         showsVerticalScrollIndicator={false}
         initialNumToRender={24}
         windowSize={5}
@@ -54,9 +54,6 @@ export default function PhotosMonth() {
             <Header title={group ? groupName(group) : t.tools.photos} subtitle={files ? t.tools.photosCount(files.length) : undefined} />
             {error ? <Text style={[ty.small, { color: C.danger }]}>{error}</Text> : null}
             {!files && !error ? <Text style={ty.small}>…</Text> : null}
-            {tvAvailable && files?.length ? (
-              <MainButton label={t.tools.photosTv} icon="television" onPress={() => setOpen({ index: 0, tv: true })} />
-            ) : null}
           </View>
         }
         renderItem={({ item, index }) => (
@@ -67,6 +64,12 @@ export default function PhotosMonth() {
       />
       {files && open ? (
         <TvRemote items={items} start={open.index} startOnTv={open.tv} title={group ? groupName(group) : ''} onClose={() => setOpen(null)} />
+      ) : null}
+      {/* Toujours visible en bas, même en descendant dans le mois : c'est là qu'on met sur la télé. */}
+      {tvAvailable && files?.length && !open ? (
+        <View style={{ position: 'absolute', left: 20, right: 20, bottom: 24 }}>
+          <MainButton label={t.tools.tvShowMonth} icon="television-play" onPress={() => setOpen({ index: 0, tv: true })} />
+        </View>
       ) : null}
     </Screen>
   );

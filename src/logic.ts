@@ -458,6 +458,9 @@ export function quarantinePath(root: string, path: string, attempt = 0): string 
 // ---------------------------------------------------------------- dossiers des mois
 
 const ALL_MONTHS = [...MONTHS.fr, ...MONTHS.en];
+/** Sans accents ni majuscules : « Août », « aout » et « AOUT » se valent. */
+const plain = (s: string) => s.normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase();
+const ALL_MONTHS_PLAIN = ALL_MONTHS.map(plain);
 
 /**
  * Le mois d'un dossier du PC (« 2026 Novembre », « 2026/11 Novembre »), ou null. Un sous-dossier
@@ -466,9 +469,11 @@ const ALL_MONTHS = [...MONTHS.fr, ...MONTHS.en];
 export function monthOfFolder(rel: string): number | null {
   const parts = rel.split('/').filter(Boolean);
   for (let i = parts.length - 1; i >= 0; i--) {
-    const m1 = /^(\d{4}) (.+)$/.exec(parts[i]);
+    // « 2026 Novembre », mais aussi avec un lieu (« 2025 Juin Maroc ») ou sans accent (« 2025 Aout »).
+    const m1 = /^(\d{4})[ _-]+(\S+)/.exec(parts[i]);
     if (m1) {
-      const k = ALL_MONTHS.findIndex((m) => m.toLowerCase() === m1[2].toLowerCase());
+      const word = plain(m1[2]);
+      const k = ALL_MONTHS_PLAIN.findIndex((m) => m === word);
       if (k >= 0) return Number(m1[1]) * 100 + (k % 12) + 1;
     }
     const m2 = /^(\d{2}) .+$/.exec(parts[i]);

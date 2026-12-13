@@ -54,6 +54,8 @@ export function TvRemote({ items, start, startOnTv, title, onClose }: { items: S
   const [videoPaused, setVideoPaused] = useState(false);
   // Copie d'une vidéo du PC avant de l'envoyer à la télé : de 0 à 1, null hors copie.
   const [loading, setLoading] = useState<number | null>(null);
+  // Vidéo convertie pour la télé (tournée, HEVC) plutôt que seulement copiée.
+  const [converting, setConverting] = useState(false);
   const preps = useRef(new Map<number, Promise<Prepared>>());
   const queue = useRef<Promise<unknown>>(Promise.resolve());
   const strip = useRef<FlatList<ShowItem>>(null);
@@ -112,19 +114,30 @@ export function TvRemote({ items, start, startOnTv, title, onClose }: { items: S
     const f = items[index];
     const video = f.video;
     // Une vidéo du PC pour la télé : copiée en entier sur le téléphone d'abord, sinon elle saccade.
-    const buffering = !!(device && base && f.pc && video && Pg.tvBufferVideo);
+    // Une vidéo pour la télé : copiée (PC) et convertie si besoin (tournée, HEVC), du PC ou du téléphone.
+    const buffering = !!(device && base && video && (f.pc ? Pg.tvBufferVideo : Pg.tvBufferLocal));
     (async () => {
       let p: Prepared;
       if (direct(f)) p = { uri: f.video ? null : (f.phone ?? null), token: null, mime: '', size: f.size };
       else if (buffering) {
         setLoading(0);
-        p = await bufferForTv(app.pc, app.password, f, (r) => alive && setLoading(r), () => alive);
+        p = await bufferForTv(
+          app.pc,
+          app.password,
+          f,
+          (r, convert) => {
+            if (!alive) return;
+            setLoading(r);
+            setConverting(convert);
+          },
+          () => alive,
+        );
         if (alive) setLoading(null);
       } else p = await prepare(index);
       if (!alive) return;
       if (device && base && p.token) {
         // L'extension aide certaines télés à reconnaître le type (photo toujours en JPEG).
-        const ext = video ? (/\.([a-z0-9]{1,5})$/i.exec(f.name)?.[1] ?? 'mp4').toLowerCase() : 'jpg';
+        const ext = video && p.mime === 'video/mp4' ? 'mp4' : video ? (/\.([a-z0-9]{1,5})$/i.exec(f.name)?.[1] ?? 'mp4').toLowerCase() : 'jpg';
         const url = `${base}${p.token}.${ext}`;
         const job = queue.current.then(() => (alive ? tvShow(device, { url, title: f.name, mime: p.mime, size: p.size, video }) : null));
         queue.current = job.catch(() => {});
@@ -339,7 +352,7 @@ export function TvRemote({ items, start, startOnTv, title, onClose }: { items: S
             <View style={{ position: 'absolute', top: 10, right: 10, flexDirection: 'row', alignItems: 'center', gap: 6, backgroundColor: 'rgba(0,0,0,0.55)', borderRadius: 12, paddingHorizontal: 10, paddingVertical: 5 }}>
               <ActivityIndicator size="small" color="#FFFFFF" />
               <Text style={[ty.small, { color: '#FFFFFF' }]}>
-                {loading != null ? t.tools.tvLoadingVideo(Math.floor(loading * 100)) : t.tools.tvPreparing}
+                {loading != null ? (converting ? t.tools.tvConverting : t.tools.tvLoadingVideo)(Math.floor(loading * 100)) : t.tools.tvPreparing}
               </Text>
             </View>
           ) : phase === 'on' ? (
@@ -350,10 +363,14 @@ export function TvRemote({ items, start, startOnTv, title, onClose }: { items: S
         </View>
 
         <View style={{ paddingHorizontal: 16, gap: 10 }}>
+          {/* Pas encore sur la télé : le bouton se voit tout de suite, sous la photo. */}
+          {tvAvailable && phase !== 'on' ? (
+            <MainButton icon="television-play" label={t.tools.photosTv} onPress={() => findTv(false)} disabled={phase === 'searching'} />
+          ) : null}
           {loading != null ? (
-            <View style={{ gap: 6 }} accessible accessibilityLabel={t.tools.tvLoadingVideo(Math.floor(loading * 100))}>
+            <View style={{ gap: 6 }} accessible accessibilityLabel={(converting ? t.tools.tvConverting : t.tools.tvLoadingVideo)(Math.floor(loading * 100))}>
               <Bar value={loading} height={6} />
-              <Text style={[ty.small, { textAlign: 'center' }]}>{t.tools.tvLoadingHint}</Text>
+              <Text style={[ty.small, { textAlign: 'center' }]}>{converting ? t.tools.tvConvertHint : t.tools.tvLoadingHint}</Text>
             </View>
           ) : video && phase === 'on' ? (
             <Text style={[ty.small, { textAlign: 'center' }]}>{t.tools.tvVideo}</Text>

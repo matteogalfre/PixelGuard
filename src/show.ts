@@ -1,5 +1,5 @@
 // Ce qu'on montre en grand ou sur la télé : une photo (ou vidéo) du PC, ou du téléphone.
-import { bufferVideoForTv, isVideo, prepareForTv, previewPcFile, type PcFile } from './pcTools';
+import { bufferPhoneVideoForTv, bufferVideoForTv, isVideo, prepareForTv, previewPcFile, type PcFile } from './pcTools';
 import { Pg, type MediaItem } from './native';
 import type { PcSettings } from './store';
 
@@ -40,8 +40,15 @@ export async function prepareItem(pc: PcSettings, password: string, it: ShowItem
 }
 
 /** Une vidéo du PC copiée sur le téléphone avant d'aller sur la télé ; `onProgress` de 0 à 1. */
-export async function bufferForTv(pc: PcSettings, password: string, it: ShowItem, onProgress: (ratio: number) => void, wanted: () => boolean): Promise<Prepared> {
-  const f = it.pc as PcFile;
-  const r = await bufferVideoForTv(pc, password, f, (bytes) => onProgress(f.size ? Math.min(1, bytes / f.size) : 0), wanted);
-  return { uri: r.uri, token: r.token, mime: r.mime, size: r.size };
+/**
+ * Une vidéo (du PC ou du téléphone) prête pour la télé : copiée et, si la télé l'afficherait mal
+ * (tournée, HEVC), convertie. `onProgress` : de 0 à 1, et si c'est une conversion.
+ */
+export async function bufferForTv(pc: PcSettings, password: string, it: ShowItem, onProgress: (ratio: number, convert: boolean) => void, wanted: () => boolean): Promise<Prepared> {
+  const ratio = (bytes: number, convert: boolean) => onProgress(it.size ? Math.min(1, bytes / it.size) : 0, convert);
+  const r = it.phone
+    ? await bufferPhoneVideoForTv(it.phone, it.size, ratio, wanted)
+    : await bufferVideoForTv(pc, password, it.pc as PcFile, ratio, wanted);
+  // Convertie : sa taille finale n'est pas celle de l'original ; la télé la lira dans la réponse.
+  return { uri: r.uri, token: r.token, mime: r.mime, size: r.convert ? 0 : r.size };
 }
