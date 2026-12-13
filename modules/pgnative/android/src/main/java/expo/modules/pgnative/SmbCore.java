@@ -35,6 +35,8 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.EnumSet;
 import java.util.List;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 
@@ -47,7 +49,7 @@ public final class SmbCore {
 
   /** Taille d'une écriture SMB : 1 Mo, ou moins si le PC l'impose. */
   public static final int CHUNK = 1 << 20;
-  /** Écritures envoyées sans attendre la réponse du PC, par fichier. */
+  /** Écritures (ou lectures) envoyées sans attendre la réponse du PC, par fichier. */
   public static final int DEPTH = 4;
 
   public interface Progress {
@@ -466,6 +468,9 @@ public final class SmbCore {
         throw new IOException("Copie incomplète (" + acked + " sur " + expected + " octets)");
       }
       if (keep) {
+        // Windows confirme une écriture dès qu'elle est dans son cache : on lui demande de tout
+        // poser sur le disque avant de donner son vrai nom à la copie (coupure de courant du PC).
+        file.flush();
         try {
           file.rename(finalPath, false);
         } catch (SMBApiException e) {
@@ -530,6 +535,74 @@ public final class SmbCore {
   }
 
   /**
+   * Les fils des lectures en vol. smbj 0.15 garde sa lecture asynchrone (readAsync) pour lui :
+   * chaque lecture en vol est donc une lecture ordinaire, faite sur un fil à part. Sur le réseau,
+   * c'est pareil : plusieurs demandes partent sans attendre la réponse de la précédente.
+   */
+  private static final ExecutorService READERS = Executors.newCachedThreadPool(r -> {
+    Thread t = new Thread(r, "pixelguard-smb-read");
+    t.setDaemon(true);
+    return t;
+  });
+
+  /** Ce qu'on fait de chaque bloc lu sur le PC, reçu dans l'ordre du fichier. */
+  private interface Sink {
+    void put(byte[] buf, int len) throws IOException;
+  }
+
+  /**
+   * Lit les `size` premiers octets de `file` et les passe à `sink` dans l'ordre, en gardant DEPTH
+   * lectures en vol (comme à l'envoi) : le PC prépare les blocs suivants pendant qu'on attend ou
+   * traite celui-ci. Renvoie le nombre d'octets passés : moins que `size` si le fichier s'arrête
+   * avant. `progress` peut être null.
+   */
+  private static long readAhead(File file, long size, int maxRead, Sink sink, Progress progress, Cancel cancel)
+      throws IOException {
+    if (size <= 0) return 0;
+    // Un petit fichier n'a pas besoin de tampons de 1 Mo.
+    int block = (int) Math.min(Math.max(4096, Math.min(CHUNK, maxRead)), size);
+    long blocks = (size + block - 1) / block;
+    // Un tampon par lecture en vol : celui du bloc qu'on traite repart pour le suivant.
+    ArrayDeque<byte[]> free = new ArrayDeque<>();
+    for (int i = 0; i < Math.min(DEPTH, blocks); i++) free.add(new byte[block]);
+    ArrayDeque<Future<Long>> inflight = new ArrayDeque<>();
+    ArrayDeque<byte[]> pending = new ArrayDeque<>();
+    long issued = 0;
+    long done = 0;
+    try {
+      while (true) {
+        if (cancel.get()) throw new Cancelled();
+        while (issued < size && !free.isEmpty()) {
+          final byte[] slot = free.poll();
+          final long at = issued;
+          final int len = (int) Math.min(block, size - at);
+          // readAt complète une lecture courte : un bloc rendu incomplet veut dire fin du fichier.
+          inflight.add(READERS.submit(() -> (long) readAt(file, slot, at, len)));
+          pending.add(slot);
+          issued += len;
+        }
+        if (inflight.isEmpty()) break;
+        // Les blocs reviennent dans l'ordre où ils sont partis : le premier en file commence à `done`.
+        byte[] buf = pending.poll();
+        int want = (int) Math.min(block, size - done);
+        int n = (int) await(inflight.poll());
+        if (n > 0) {
+          sink.put(buf, n);
+          done += n;
+          if (progress != null) progress.onBytes(done);
+        }
+        if (n < want) break;
+        free.add(buf);
+      }
+    } finally {
+      // Arrêt, erreur ou fichier plus court : on laisse revenir les lectures encore en route
+      // (quelques secondes au plus) avant que l'appelant ne ferme le fichier.
+      drain(inflight);
+    }
+    return done;
+  }
+
+  /**
    * MD5 de la copie du PC, ou null si elle n'existe pas. On lit exactement `size` octets : si la
    * copie n'a pas cette taille, l'empreinte renvoyée ne peut pas correspondre.
    */
@@ -547,16 +620,8 @@ public final class SmbCore {
       long onPc = f.getFileInformation(FileStandardInformation.class).getEndOfFile();
       if (onPc != size) return "taille:" + onPc;
       MessageDigest digest = MessageDigest.getInstance("MD5");
-      byte[] buf = new byte[Math.max(4096, Math.min(CHUNK, maxRead))];
-      long offset = 0;
-      while (offset < size) {
-        if (cancel.get()) throw new Cancelled();
-        int want = (int) Math.min(buf.length, size - offset);
-        int n = f.read(buf, offset, 0, want);
-        if (n <= 0) return "court:" + offset;
-        digest.update(buf, 0, n);
-        offset += n;
-      }
+      long done = readAhead(f, size, maxRead, (b, n) -> digest.update(b, 0, n), null, cancel);
+      if (done < size) return "court:" + done;
       return hex(digest.digest());
     } catch (NoSuchAlgorithmException e) {
       throw new IOException(e);
@@ -668,19 +733,10 @@ public final class SmbCore {
     try {
       long onPc = f.getFileInformation(FileStandardInformation.class).getEndOfFile();
       if (onPc != size) throw new IOException("Le fichier a changé sur le PC (" + onPc + " octets au lieu de " + size + ")");
-      byte[] buf = new byte[Math.max(4096, Math.min(CHUNK, maxRead))];
-      long offset = 0;
-      while (offset < size) {
-        if (cancel.get()) throw new Cancelled();
-        int want = (int) Math.min(buf.length, size - offset);
-        int n = f.read(buf, offset, 0, want);
-        if (n <= 0) throw new IOException("Copie incomplète (" + offset + " sur " + size + " octets)");
-        out.write(buf, 0, n);
-        offset += n;
-        progress.onBytes(offset);
-      }
+      long done = readAhead(f, size, maxRead, (b, n) -> out.write(b, 0, n), progress, cancel);
+      if (done < size) throw new IOException("Copie incomplète (" + done + " sur " + size + " octets)");
       out.flush();
-      return offset;
+      return done;
     } finally {
       try {
         f.close();

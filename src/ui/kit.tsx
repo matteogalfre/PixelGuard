@@ -393,7 +393,8 @@ export function Sparkline({ values, width, height = 44 }: { values: number[]; wi
 }
 
 /** Vignette d'une photo du téléphone (ou un dégradé dans l'aperçu web). */
-export function Thumb({ uri, size, radius = 12, style }: { uri?: string; size: number | `${number}%`; radius?: number; style?: StyleProp<ViewStyle> }) {
+/** Une vignette carrée. `rotate` : quart de tour à appliquer (vignette EXIF d'une photo prise en hauteur). */
+export function Thumb({ uri, size, radius = 12, rotate = 0, style }: { uri?: string; size: number | `${number}%`; radius?: number; rotate?: number; style?: StyleProp<ViewStyle> }) {
   const hidden = { accessible: false, accessibilityElementsHidden: true, importantForAccessibility: 'no-hide-descendants' as const };
   const box = { width: size, height: size, borderRadius: radius, overflow: 'hidden' as const };
   if (!uri) {
@@ -403,7 +404,9 @@ export function Thumb({ uri, size, radius = 12, style }: { uri?: string; size: n
       </LinearGradient>
     );
   }
-  return <Image {...hidden} source={{ uri }} style={[box, style as object]} contentFit="cover" transition={150} recyclingKey={uri} />;
+  // La case est carrée : tournée d'un quart de tour, l'image la remplit toujours.
+  const turn = rotate ? { transform: [{ rotate: `${rotate}deg` }] } : null;
+  return <Image {...hidden} source={{ uri }} style={[box, style as object, turn]} contentFit="cover" transition={150} recyclingKey={uri} />;
 }
 
 export function Bar({ value, height = 6 }: { value: number; height?: number }) {

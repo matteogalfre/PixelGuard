@@ -10,6 +10,7 @@ import {
   addRun,
   defaultPrefs,
   emptySettings,
+  forgetIndex,
   loadAlbums,
   loadHistory,
   loadPassword,
@@ -21,6 +22,7 @@ import {
   savePcs,
   savePrefs,
   saveWelcomeDone,
+  samePc,
   type PcSettings,
   type Prefs,
   type Run,
@@ -39,7 +41,8 @@ type AppCtx = {
   pcs: PcSettings[];
   pc: PcSettings;
   password: string;
-  savePc: (pc: PcSettings, password: string) => Promise<void>;
+  /** Enregistre un PC ; renvoie son id (celui d'un PC déjà connu si c'est le même, réappairé). */
+  savePc: (pc: PcSettings, password: string) => Promise<string>;
   removePc: (id: string) => Promise<void>;
   setActivePc: (id: string) => Promise<void>;
   passwordOf: (id: string) => Promise<string>;
@@ -161,9 +164,15 @@ export function AppProvider({ children }: { children: ReactNode }) {
   }, []);
 
   useEffect(() => {
-    if (ready && (access === 'all' || access === 'limited')) {
-      stats(selected, prefs.kinds, prefs.period, activeId).then(setStats);
-    }
+    if (!ready || (access !== 'all' && access !== 'limited')) return;
+    // Seul le dernier calcul compte : celui d'une ancienne sélection ne s'affiche plus.
+    let alive = true;
+    stats(selected, prefs.kinds, prefs.period, activeId)
+      .then((s) => alive && setStats(s))
+      .catch(() => {});
+    return () => {
+      alive = false;
+    };
   }, [selected, ready, access, prefs.kinds, prefs.period, activeId]);
 
   const updatePrefs = useCallback((next: Prefs) => {
@@ -172,14 +181,28 @@ export function AppProvider({ children }: { children: ReactNode }) {
   }, []);
 
   const savePc = useCallback(
-    async (next: PcSettings, pwd: string) => {
-      const list = pcs.some((p) => p.id === next.id) ? pcs.map((p) => (p.id === next.id ? next : p)) : [...pcs, next];
+    async (incoming: PcSettings, pwd: string) => {
+      let next = incoming;
+      const known = pcs.some((p) => p.id === next.id);
+      // Le même PC réappairé (QR rescanné après avoir relancé le script : nouveau mot de passe) :
+      // on met à jour celui qu'on connaît, avec son index des copies, au lieu d'en créer un second.
+      const twin = known ? undefined : pcs.find((p) => samePc(p, next));
+      if (twin) next = { ...next, id: twin.id, lang: twin.lang ?? next.lang };
+      const isNew = !known && !twin;
+      const list = isNew ? [...pcs, next] : pcs.map((p) => (p.id === next.id ? next : p));
+      // Un nouveau PC devient celui de la prochaine sauvegarde ; une simple modification d'un
+      // autre PC ne change pas la cible en douce.
+      const activate = isNew || next.id === activeId || !activeId;
+      const nextActive = activate ? next.id : activeId;
       setPcs(list);
-      setActiveId(next.id);
-      setPassword(pwd);
-      await Promise.all([savePcs(list, next.id), savePassword(next.id, pwd)]);
+      if (activate) {
+        setActiveId(next.id);
+        setPassword(pwd);
+      }
+      await Promise.all([savePcs(list, nextActive), savePassword(next.id, pwd)]);
+      return next.id;
     },
-    [pcs],
+    [pcs, activeId],
   );
 
   const removePc = useCallback(
@@ -189,7 +212,8 @@ export function AppProvider({ children }: { children: ReactNode }) {
       setPcs(list);
       setActiveId(nextActive);
       setPassword(nextActive ? await loadPassword(nextActive) : '');
-      await Promise.all([savePcs(list, nextActive), savePassword(id, '')]);
+      // Son index des copies part avec lui (plusieurs Mo sur une grosse galerie).
+      await Promise.all([savePcs(list, nextActive), savePassword(id, ''), forgetIndex(id)]);
     },
     [pcs, activeId],
   );

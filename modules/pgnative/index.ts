@@ -132,9 +132,23 @@ export type PgApi = {
    * une vidéo est lue sur le PC au fil de la lecture. Servi à l'adresse /m/<token>.
    */
   tvPrepare?(path: string, size: number, video: boolean): Promise<TvMedia>;
+  /**
+   * Android seulement : lance la copie d'une vidéo du PC sur le téléphone, en arrière-plan
+   * (progression : événement onProgress, id « tv », -1 si elle échoue), et rend la main tout de
+   * suite. La télé est servie depuis la copie, et depuis le PC pour ce qui n'est pas encore arrivé.
+   * `have` : octets déjà copiés (une copie reprise). `buffered` à false : pas la place, lue sur le
+   * PC au fil de l'eau. Une nouvelle vidéo, ou tvCancel, arrête la copie.
+   */
+  tvBufferVideo?(path: string, size: number): Promise<TvMedia & { buffered: boolean; have?: number }>;
+  tvCancel?(): void;
   /** Android seulement : pareil pour une photo ou une vidéo du téléphone (son uri de la galerie). */
   tvPrepareLocal?(uri: string, size: number, video: boolean): Promise<TvMedia>;
   tvStop?(): Promise<boolean>;
+  /**
+   * Android seulement : la vignette qu'Android garde pour un média de la galerie (uri content://),
+   * en fichier JPEG local d'environ `px` pixels, ou null.
+   */
+  mediaThumb?(uri: string, px: number): Promise<string | null>;
   saveText(name: string, text: string): Promise<boolean>;
   loadText(name: string): Promise<string | null>;
   addListener(event: 'onProgress', cb: (e: { id: string; bytes: number }) => void): { remove(): void };

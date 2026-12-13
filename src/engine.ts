@@ -32,7 +32,7 @@ import { emptySettings, loadIndex, patchIndex, rememberIdentity, type CopyIndex,
 
 export type Phase = 'connect' | 'scan' | 'compare' | 'send' | 'verify' | 'done';
 
-export type Live = { id: string; name: string; uri: string; size: number; bytes: number };
+export type Live = { id: string; name: string; uri: string; size: number; bytes: number; video?: boolean };
 
 export type Progress = {
   phase: Phase;
@@ -77,6 +77,31 @@ export function stop(): void {
   Pg.cancel();
 }
 
+const cancelledError = () => Object.assign(new Error(t.stopped), { code: 'CANCELLED' });
+
+// Une sauvegarde ou une vérification en cours. « Arrêter » est un seul drapeau pour tout : la
+// comparaison de l'accueil attend donc qu'elles soient finies au lieu de remettre ce drapeau à
+// zéro sous leurs pieds (un Arrêter tout juste demandé aurait été effacé).
+let longOp: Promise<unknown> | null = null;
+
+async function exclusive<T>(fn: () => Promise<T>): Promise<T> {
+  while (longOp) await longOp.catch(() => {});
+  const run = fn();
+  longOp = run;
+  try {
+    return await run;
+  } finally {
+    if (longOp === run) longOp = null;
+  }
+}
+
+/** Remet « Arrêter » à zéro avant une opération, sauf pendant une sauvegarde ou une vérification. */
+export function resetStop(): void {
+  if (longOp) return;
+  stopRequested = false;
+  Pg.resetCancel();
+}
+
 /**
  * Tailles lues fichier par fichier, par lots : sur une grosse galerie ça fait des milliers
  * d'allers-retours, donc l'avancement s'affiche et Arrêter est pris en compte entre deux lots.
@@ -84,7 +109,7 @@ export function stop(): void {
 async function statInBatches(paths: string[], onDetail: (d: string) => void): Promise<number[]> {
   const out: number[] = [];
   for (let i = 0; i < paths.length; i += 200) {
-    if (stopRequested) throw Object.assign(new Error(t.stopped), { code: 'CANCELLED' });
+    if (stopRequested) throw cancelledError();
     out.push(...(await again(() => Pg.statFiles(paths.slice(i, i + 200)))));
     if (paths.length > 200) onDetail(t.checkingOne(Math.min(i + 200, paths.length), paths.length));
   }
@@ -207,6 +232,11 @@ export type Comparison = {
   /** Fichiers que la liste du PC montrait mal (absents ou taille périmée), vérifiés un par un. */
   checkedOneByOne: number;
   folders: string[];
+  /**
+   * Le même fichier (nom, taille) dans deux albums : le second sera sur le PC grâce à l'envoi du
+   * premier, pas avant. Par chemin prévu (en minuscules), noté dans l'index une fois envoyé.
+   */
+  twins: Map<string, MediaItem[]>;
 };
 
 type Selection = {
@@ -271,6 +301,8 @@ async function compareWithPc(opts: Selection, onDetail: (d: string) => void): Pr
       }
     });
   }
+  // Interrompue (Arrêter) : des dossiers n'ont pas été lus, le résultat serait faux.
+  if (stopRequested) throw cancelledError();
   for (const { root, f } of subFiles) {
     const st = states.get(root);
     if (st) addPresent(st, f);
@@ -346,12 +378,25 @@ async function compareWithPc(opts: Selection, onDetail: (d: string) => void): Pr
 
   const folders = new Map<string, FolderState>();
   for (const f of targets) folders.set(f, states.get(joinPath(pc.folder, f)) ?? folderState([]));
+  // Ce qui est vraiment sur le PC, avant que le plan n'y ajoute les envois prévus.
+  const onPc = new Set<string>();
+  folders.forEach((st, f) =>
+    st.byKey.forEach((list) => {
+      for (const x of list) onPc.add(`${f}|${(x.sub ? joinPath(x.sub, x.name) : x.name).toLowerCase()}|${x.size}`);
+    }),
+  );
   const entries = plan(fresh, folders, opts.sorting, lang);
+  const twins = new Map<string, MediaItem[]>();
   const uploads: PlanEntry<MediaItem>[] = [];
   let renamed = 0;
   for (const e of entries) {
     const path = joinPath(pc.folder, e.folder, e.remoteName);
-    if (e.action === 'skip') {
+    if (e.action === 'skip' && !onPc.has(`${e.folder}|${e.remoteName.toLowerCase()}|${e.item.size}`)) {
+      // Pas encore sur le PC : l'envoi de son jumeau l'y mettra. Rien dans l'index d'ici là.
+      const list = twins.get(path.toLowerCase()) ?? [];
+      list.push(e.item);
+      twins.set(path.toLowerCase(), list);
+    } else if (e.action === 'skip') {
       index[e.item.id] = { path, size: e.item.size };
       found[e.item.id] = { path, size: e.item.size };
       already++;
@@ -366,10 +411,10 @@ async function compareWithPc(opts: Selection, onDetail: (d: string) => void): Pr
   before.forEach((count, d) => {
     extraOnPc += Math.max(0, count - (matched.get(d)?.size ?? 0));
   });
-  return { index, found, entries, uploads, already, alreadyBytes, renamed, extraOnPc, checkedOneByOne, folders: targets };
+  return { index, found, entries, uploads, already, alreadyBytes, renamed, extraOnPc, checkedOneByOne, folders: targets, twins };
 }
 
-export type Preview = Omit<Comparison, 'index' | 'found' | 'entries' | 'uploads'> & {
+export type Preview = Omit<Comparison, 'index' | 'found' | 'entries' | 'uploads' | 'twins'> & {
   missing: MediaItem[];
   missingBytes: number;
   total: number;
@@ -380,15 +425,28 @@ export type Preview = Omit<Comparison, 'index' | 'found' | 'entries' | 'uploads'
 
 /** La comparaison seule, pour l'accueil : « 120 déjà sur le PC, il manque ces 30 ». */
 export async function preview(opts: Selection & { password: string }): Promise<Preview> {
-  stopRequested = false; // un « Arrêter » d'avant ne doit pas couper la comparaison
-  Pg.resetCancel();
-  const info = await connect(opts.pc, opts.password);
-  const cmp = await compareWithPc(opts, () => {});
+  let info: Awaited<ReturnType<typeof connect>>;
+  let cmp: Comparison;
+  for (;;) {
+    // Pas pendant une sauvegarde ou une vérification : on attend qu'elle finisse.
+    while (longOp) await longOp.catch(() => {});
+    stopRequested = false; // un « Arrêter » d'avant ne doit pas couper la comparaison
+    Pg.resetCancel();
+    try {
+      info = await connect(opts.pc, opts.password);
+      cmp = await compareWithPc(opts, () => {});
+      break;
+    } catch (e) {
+      // Coupée par l'Arrêter d'une vérification partie entre-temps : on recommence après elle.
+      if (errorCode(e) === 'CANCELLED' && longOp) continue;
+      throw e;
+    }
+  }
   await patchIndex(opts.pc.id, { set: cmp.found }); // ce qu'on a vu sur le PC sert aussi à l'anneau
   const missing = cmp.uploads.map((e) => e.item);
   // Un PC qui ne dit pas sa place libre : on ne sait pas, ce n'est pas une erreur.
   const space = await Pg.shareSpace().catch(() => ({ free: -1, total: -1 }));
-  const { index: _i, found: _f, entries: _e, uploads: _u, ...rest } = cmp;
+  const { index: _i, found: _f, entries: _e, uploads: _u, twins: _t, ...rest } = cmp;
   return {
     ...rest,
     missing,
@@ -399,7 +457,11 @@ export async function preview(opts: Selection & { password: string }): Promise<P
   };
 }
 
-export async function runBackup(
+export function runBackup(opts: Selection & { password: string; onProgress: (p: Progress) => void }): Promise<BackupResult> {
+  return exclusive(() => runBackupNow(opts));
+}
+
+async function runBackupNow(
   opts: Selection & { password: string; onProgress: (p: Progress) => void },
 ): Promise<BackupResult> {
   const { pc, lang, onProgress } = opts;
@@ -460,6 +522,13 @@ export async function runBackup(
       reserved.set(folder, set);
     };
     for (const u of uploads) reserve(u.folder, u.remoteName);
+    // Les jumeaux d'un envoi (même fichier dans un autre album) : sur le PC dès qu'il y est.
+    const twinsOf = (planned: string, target: string) => {
+      for (const tw of cmp.twins.get(planned.toLowerCase()) ?? []) {
+        p.skipped++;
+        remember(tw.id, target, tw.size);
+      }
+    };
     p.skipped = cmp.already;
     p.totalFiles = uploads.length;
     p.totalBytes = uploads.reduce((s, e) => s + e.item.size, 0);
@@ -503,12 +572,13 @@ export async function runBackup(
     try {
       await pool(uploads, PARALLEL, async (e, i) => {
         const id = String(i);
-        live.set(id, { id, name: e.item.name, uri: e.item.uri, size: e.item.size, bytes: 0 });
+        live.set(id, { id, name: e.item.name, uri: e.item.uri, size: e.item.size, bytes: 0, video: e.item.video });
         // Pas d'affichage forcé par fichier : avec des centaines de petites photos par seconde,
         // l'écran se redessinerait sans arrêt. Quatre fois par seconde suffisent.
         emit();
         try {
           let target = joinPath(pc.folder, e.folder, e.remoteName);
+          const planned = target;
           let sent: { md5?: string };
           try {
             sent = await again(() => Pg.upload(e.item.uri, target, e.item.size, id, sourceKey(e.item)));
@@ -520,6 +590,7 @@ export async function runBackup(
             if (onPc === e.item.size) {
               p.skipped++;
               remember(e.item.id, target, e.item.size);
+              twinsOf(planned, target);
               return;
             }
             const fresh = folderState((await again(() => Pg.list(joinPath(pc.folder, e.folder)))).filter((x) => !x.dir));
@@ -533,6 +604,7 @@ export async function runBackup(
             if (d.action === 'skip') {
               p.skipped++;
               remember(e.item.id, target, e.item.size);
+              twinsOf(planned, target);
               return;
             }
             reserve(e.folder, d.remoteName);
@@ -541,6 +613,7 @@ export async function runBackup(
           p.uploaded++;
           networkBytes += e.item.size;
           remember(e.item.id, target, e.item.size, sent.md5 || undefined, e.item.modified);
+          twinsOf(planned, target);
           // Écrit de temps en temps (une coupure ne fait perdre que ça), sans faire attendre
           // l'envoi suivant : l'index d'une grosse galerie pèse plusieurs Mo.
           if (++sinceSave >= 200 || Date.now() - lastSave > 20_000) {
@@ -619,12 +692,22 @@ export async function findFreeCandidates(pcId: string, albumIds: string[], kinds
  * Relit chaque copie sur le PC et la compare (MD5) à l'original : à l'empreinte prise pendant
  * l'envoi quand l'original n'a pas changé depuis, sinon à l'original relu sur le téléphone.
  */
-export async function verifyCandidates(opts: {
+type VerifyOpts = {
   pc: PcSettings;
   password: string;
   candidates: FreeCandidate[];
   onProgress: (p: Progress) => void;
-}): Promise<{ same: FreeCandidate[]; different: string[]; cancelled: boolean }> {
+  /** Empreintes calculées par le PC (chemin en minuscules) : une copie qui y figure n'est pas relue. */
+  pcHashes?: Map<string, { md5: string; size: number }> | null;
+};
+/** `different` : copie différente ; `missing` : plus à sa place sur le PC ; `errors` : lecture impossible. */
+type VerifyResult = { same: FreeCandidate[]; different: string[]; missing: string[]; errors: string[]; cancelled: boolean };
+
+export function verifyCandidates(opts: VerifyOpts): Promise<VerifyResult> {
+  return exclusive(() => verifyNow(opts));
+}
+
+async function verifyNow(opts: VerifyOpts): Promise<VerifyResult> {
   stopRequested = false;
   Pg.resetCancel();
   // Relire des Go de vidéos prend du temps : elle aussi continue écran éteint.
@@ -638,6 +721,8 @@ export async function verifyCandidates(opts: {
   const meter = speedMeter();
   const same: FreeCandidate[] = [];
   const different: string[] = [];
+  const missing: string[] = [];
+  const errors: string[] = [];
   opts.onProgress({ ...p });
   let lastNotif = 0;
   let lastShown = 0;
@@ -645,17 +730,26 @@ export async function verifyCandidates(opts: {
     await connect(opts.pc, opts.password);
     await pool(opts.candidates, PARALLEL, async (c) => {
       try {
-        const r = await again(() => Pg.verify(c.item.uri, c.path, c.item.size, c.md5 ?? ''));
+        // Le PC a déjà calculé l'empreinte de sa copie, et on a celle de l'original prise à l'envoi :
+        // même empreinte, même taille, c'est la même photo, sans rien relire par le Wi-Fi. Sinon
+        // (pas d'empreinte, ou différente), on relit la copie comme avant : jamais de conclusion
+        // « différente » sur la seule foi de la liste.
+        const known = c.md5 ? opts.pcHashes?.get(c.path.toLowerCase()) : undefined;
+        const r =
+          known && known.size === c.item.size && known.md5 === c.md5!.toLowerCase()
+            ? { same: true, missing: false }
+            : await again(() => Pg.verify(c.item.uri, c.path, c.item.size, c.md5 ?? ''));
         if (r.same) same.push(c);
+        else if (r.missing) missing.push(c.item.name);
         else different.push(c.item.name);
       } catch (err) {
-        if (errorCode(err) !== 'CANCELLED') different.push(`${c.item.name} : ${errorMessage(err)}`);
+        if (errorCode(err) !== 'CANCELLED') errors.push(`${c.item.name} : ${errorMessage(err)}`);
       }
       p.doneFiles++;
       p.doneBytes += c.item.size;
       p.speed = meter(p.doneBytes);
       p.eta = p.speed > 1024 ? (p.totalBytes - p.doneBytes) / p.speed : 0;
-      p.live = [{ id: c.item.id, name: c.item.name, uri: c.item.uri, size: c.item.size, bytes: c.item.size }];
+      p.live = [{ id: c.item.id, name: c.item.name, uri: c.item.uri, size: c.item.size, bytes: c.item.size, video: c.item.video }];
       const now = Date.now();
       if (now - lastShown > 250 || p.doneFiles === p.totalFiles) {
         lastShown = now;
@@ -676,7 +770,7 @@ export async function verifyCandidates(opts: {
     stopSub.remove();
     Pg.stopTransferService(t.notifVerifyTitle, finalText);
   }
-  return { same, different, cancelled: stopRequested };
+  return { same, different, missing, errors, cancelled: stopRequested };
 }
 
 /**
@@ -751,6 +845,9 @@ export async function relocate(pc: PcSettings): Promise<string | null> {
 }
 
 export async function speedTest(pc: PcSettings, password: string, onBytes: (b: number) => void) {
+  // Un Arrêter d'avant (sauvegarde, ou un outil du PC quitté) laissait le drapeau levé : le test
+  // s'arrêtait aussitôt.
+  resetStop();
   await connect(pc, password);
   const sub = Pg.addListener('onProgress', (e) => {
     if (e.id === 'speed') onBytes(e.bytes);

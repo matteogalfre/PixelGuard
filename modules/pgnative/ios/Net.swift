@@ -139,28 +139,46 @@ enum Net {
     return best
   }
 
-  /** Le nom NetBIOS (DESKTOP-XXXX) : un paquet UDP 137, réponse en moins de 0,7 s. */
+  /**
+   * Le nom NetBIOS (DESKTOP-XXXX) : un paquet UDP 137, réponse en moins de 0,7 s. Seule la
+   * réponse de cette adresse à cette question compte : un autre appareil du Wi-Fi ne peut pas
+   * glisser son nom à la place de celui du PC.
+   */
   private static func netbiosName(_ ip: String) -> String? {
     var addr = sockaddr_in()
+    addr.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
     addr.sin_family = sa_family_t(AF_INET)
     addr.sin_port = in_port_t(137).bigEndian
     guard inet_pton(AF_INET, ip, &addr.sin_addr) == 1 else { return nil }
     let fd = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP)
     if fd < 0 { return nil }
     defer { Darwin.close(fd) }
-    var tv = timeval(tv_sec: 0, tv_usec: 700_000)
-    setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, socklen_t(MemoryLayout<timeval>.size))
-    var query = [UInt8](repeating: 0, count: 50)
-    let n = pgs_nbstat_query(&query, UInt16.random(in: 1...0x7fff))
-    let sent = withUnsafePointer(to: &addr) { p in
-      p.withMemoryRebound(to: sockaddr.self, capacity: 1) { sendto(fd, query, n, 0, $0, socklen_t(MemoryLayout<sockaddr_in>.size)) }
+    // Socket « connecté » : le système écarte tout paquet qui ne vient pas de ip:137.
+    let linked = withUnsafePointer(to: &addr) { p in
+      p.withMemoryRebound(to: sockaddr.self, capacity: 1) { Darwin.connect(fd, $0, socklen_t(MemoryLayout<sockaddr_in>.size)) }
     }
-    if sent < 0 { return nil }
+    if linked != 0 { return nil }
+    let txid = UInt16.random(in: 1...0x7fff)
+    var query = [UInt8](repeating: 0, count: 50)
+    let n = pgs_nbstat_query(&query, txid)
+    if Darwin.send(fd, query, n, 0) < 0 { return nil }
+    let deadline = Date().addingTimeInterval(0.7)
     var buf = [UInt8](repeating: 0, count: 1024)
-    let got = recv(fd, &buf, buf.count, 0)
-    if got <= 0 { return nil }
-    var name = [CChar](repeating: 0, count: 32)
-    return pgs_nbstat_name(buf, Int32(got), &name, name.count) == 0 ? String(cString: name) : nil
+    while deadline.timeIntervalSinceNow > 0 {
+      let left = max(1, Int(deadline.timeIntervalSinceNow * 1000))
+      var pfd = pollfd(fd: fd, events: Int16(POLLIN), revents: 0)
+      let r = poll(&pfd, 1, Int32(left))
+      if r < 0 && errno == EINTR { continue }
+      if r <= 0 { return nil }
+      let got = recv(fd, &buf, buf.count, 0)
+      if got < 0 && errno == EINTR { continue }
+      if got <= 0 { return nil } // ICMP « port fermé » : pas de NetBIOS sur ce PC
+      // Notre numéro de question, et le bit « réponse » levé ; sinon, on attend la suivante.
+      guard got >= 12, buf[0] == UInt8(txid >> 8), buf[1] == UInt8(txid & 0xff), buf[2] & 0x80 != 0 else { continue }
+      var name = [CChar](repeating: 0, count: 32)
+      return pgs_nbstat_name(buf, Int32(got), &name, name.count) == 0 ? String(cString: name) : nil
+    }
+    return nil
   }
 
   /** Le nom donné par le DNS de la box, sans l'attendre plus d'une seconde. */

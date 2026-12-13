@@ -226,6 +226,7 @@ function Remove-PixelGuard {
   if ($share) {
     Remove-Item -LiteralPath (Join-Path $share.Path '.pixelguard-disque.json') -Force -ErrorAction SilentlyContinue
     Remove-Item -LiteralPath (Join-Path $share.Path '.pixelguard-disque-demande.json') -Force -ErrorAction SilentlyContinue
+    Remove-Item -LiteralPath (Join-Path $share.Path '.pixelguard-empreintes.txt') -Force -ErrorAction SilentlyContinue
     & icacls $share.Path /remove $User | Out-Null
     Remove-SmbShare -Name $ShareName -Force
   }
@@ -388,7 +389,9 @@ $DiskWorker = @'
 #   1. applique la demande du téléphone s'il y en a une (choisir un disque, arrêter) ;
 #   2. note les disques externes branchés, pour que le téléphone puisse en choisir un ;
 #   3. si un disque est choisi et branché, et que des dossiers du PC ont bougé, copie les fichiers
-#      absents du disque. Rien n'y est jamais effacé ni remplacé. Chaque copie est relue (MD5).
+#      absents du disque. Rien n'y est jamais effacé ni remplacé. Chaque copie est relue (MD5) ;
+#   4. calcule l'empreinte (MD5) des nouvelles photos du PC : le téléphone vérifie ses copies avant
+#      de libérer de la place sans tout relire par le Wi-Fi.
 # Tout ce qu'il sait va dans « .pixelguard-disque.json » à la racine du partage : l'appli l'affiche.
 $ErrorActionPreference = 'Stop'
 $here = Split-Path -Parent $MyInvocation.MyCommand.Path
@@ -758,6 +761,75 @@ function Invoke-Verify([string]$target) {
   Save-State
 }
 
+# Les empreintes (MD5) des fichiers du PC, dans « .pixelguard-empreintes.txt » à la racine du
+# partage : une ligne « md5 <tab> taille <tab> chemin » par fichier. Le téléphone y compare l'empreinte
+# prise à l'envoi au lieu de relire chaque copie par le Wi-Fi. Seuls les fichiers nouveaux ou
+# modifiés (taille, date) sont relus, 4 Go ou 10 minutes au plus par passage : le reste suit au
+# passage d'après. Rien n'est relu quand aucun dossier n'a bougé depuis le dernier tour complet.
+$hashPath = Join-Path $src '.pixelguard-empreintes.txt'
+$hashCache = Join-Path $here 'empreintes.txt'
+$hashDone = Join-Path $here 'empreintes.fait'
+function Invoke-Hashes {
+  $last = [datetime]::MinValue
+  if ((Test-Path -LiteralPath $hashDone) -and (Test-Path -LiteralPath $hashPath)) {
+    $last = (Get-Item -LiteralPath $hashDone).LastWriteTimeUtc
+  }
+  # Les sous-dossiers (les mois), et les fichiers posés à la racine. Pas la date de la racine
+  # elle-même : la liste qu'on y remplace la change à chaque tour.
+  $dirs = @(Get-ChildItem -LiteralPath $src -Directory -Recurse -Depth 3 -Force -ErrorAction SilentlyContinue)
+  $top = @(Get-ChildItem -LiteralPath $src -File -Force -ErrorAction SilentlyContinue | Where-Object { $_.Name -notlike '.pixelguard*' })
+  $newest = (@($dirs) + @($top) | Measure-Object -Property LastWriteTimeUtc -Maximum).Maximum
+  if ($null -ne $newest -and $newest -le $last) { return }
+  $started = [datetime]::UtcNow
+
+  # Ce qu'on sait déjà : chemin -> taille, date (ticks), empreinte.
+  $known = @{}
+  if (Test-Path -LiteralPath $hashCache) {
+    foreach ($line in [IO.File]::ReadAllLines($hashCache, $utf8)) {
+      $p = $line.Split("`t")
+      if ($p.Count -eq 4) { $known[$p[3]] = $p }
+    }
+  }
+  $budget = [int64]4GB
+  $until = (Get-Date).AddMinutes(10)
+  $complete = $true
+  $cache = New-Object Collections.Generic.List[string]
+  $list = New-Object Collections.Generic.List[string]
+  Get-ChildItem -LiteralPath $src -File -Recurse -Force -ErrorAction SilentlyContinue |
+    Where-Object { $_.Name -notlike '*.part' -and $_.Name -notlike '.pixelguard*' -and $_.FullName -notmatch '\\_Doublons(\\|$)' } |
+    ForEach-Object {
+      $rel = Get-Rel $_.FullName $src
+      $size = [int64]$_.Length
+      $ticks = [string]$_.LastWriteTimeUtc.Ticks
+      $k = $known[$rel]
+      $md5 = $null
+      if ($k -and $k[1] -eq [string]$size -and $k[2] -eq $ticks) {
+        $md5 = $k[0]
+      } elseif ($budget -gt 0 -and (Get-Date) -lt $until) {
+        try {
+          $md5 = (Get-FileHash -LiteralPath $_.FullName -Algorithm MD5).Hash.ToLowerInvariant()
+          $budget -= $size
+        } catch { $complete = $false }
+      } else {
+        $complete = $false
+      }
+      if ($md5) {
+        $cache.Add("$md5`t$size`t$ticks`t$rel")
+        $list.Add("$md5`t$size`t$rel")
+      }
+    }
+  [IO.File]::WriteAllLines($hashCache, $cache, $utf8)
+  # Écrit à côté puis remplacé d'un coup : le téléphone ne lit jamais une liste à moitié écrite.
+  $tmp = Join-Path $src '.pixelguard-empreintes.tmp'
+  [IO.File]::WriteAllLines($tmp, $list, $utf8)
+  Move-Item -LiteralPath $tmp -Destination $hashPath -Force
+  # Tour complet : on note l'heure de départ (ce qui a bougé pendant le tour sera revu au suivant).
+  if ($complete) {
+    [IO.File]::WriteAllText($hashDone, '', $utf8)
+    (Get-Item -LiteralPath $hashDone).LastWriteTimeUtc = $started
+  }
+}
+
 try {
   Set-Space $src 'pcFree' 'pcSize'
   Invoke-Request
@@ -775,6 +847,8 @@ $r.verifyRunning = [bool]$state.verifyStart
 $r.verifyBad = @($state.verifyBad | Select-Object -First 200)
 $r.checkedAt = (Now)
 Write-Report
+# Après le bilan : un long calcul d'empreintes ne retarde pas ce que le téléphone affiche.
+try { Invoke-Hashes } catch { }
 '@
 
 $Page = @'

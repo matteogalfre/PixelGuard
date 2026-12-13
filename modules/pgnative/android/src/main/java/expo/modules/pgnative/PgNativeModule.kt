@@ -96,11 +96,18 @@ class PgNativeModule : Module() {
   private var pendingScan: Promise? = null
   private var http: MiniServer? = null
   private val textLock = Any()
+  private val wifiGuard = Any()
   private var wifiLock: WifiManager.WifiLock? = null
   private var wifiLockPerf: WifiManager.WifiLock? = null
+  /** Nombre de demandes en cours (sauvegarde, vérification, télé, outils, test de vitesse). */
+  private var wifiHolders = 0
 
   private val httpLock = Any()
-  private val tv by lazy { TvCast({ context }, { ensureShare() }, { maxRead }) }
+  private val tv by lazy {
+    TvCast({ context }, { ensureShare() }, { maxRead }) { bytes ->
+      sendEvent("onProgress", mapOf("id" to "tv", "bytes" to bytes.toDouble()))
+    }
+  }
 
   private val context: Context
     get() = appContext.reactContext ?: throw PgError("NO_CONTEXT", "Contexte Android indisponible")
@@ -112,6 +119,9 @@ class PgNativeModule : Module() {
     Events("onProgress", "onStopRequested")
 
     OnCreate {
+      // Copies de vidéos pour la télé laissées par une appli tuée en pleine diffusion : elles
+      // peuvent peser plusieurs Go.
+      try { File(context.cacheDir, "pg-tv").deleteRecursively() } catch (_: Exception) {}
       TransferService.onStopRequested = { reason ->
         cancelled.set(true)
         sendEvent("onStopRequested", mapOf<String, Any?>("reason" to reason))
@@ -369,6 +379,14 @@ class PgNativeModule : Module() {
       }
     }
 
+    // ---------- Vignettes de la galerie (vidéos surtout)
+
+    // La vignette qu'Android garde déjà pour un média de la galerie (MediaStore) : rapide, alors
+    // que tirer une image d'une vidéo entière, case par case, faisait attendre la grille.
+    AsyncFunction("mediaThumb") Coroutine { uriString: String, px: Int ->
+      withContext(Dispatchers.IO) { mediaThumb(uriString, px.coerceIn(64, 1024)) }
+    }
+
     // ---------- Les photos du PC sur la télé (DLNA)
 
     AsyncFunction("tvSearch") Coroutine { timeoutMs: Int ->
@@ -393,6 +411,12 @@ class PgNativeModule : Module() {
       withContext(Dispatchers.IO) { guard { tv.prepare(path, size.toLong(), video) } }
     }
 
+    AsyncFunction("tvBufferVideo") Coroutine { path: String, size: Double ->
+      withContext(Dispatchers.IO) { guard { tv.bufferVideo(path, size.toLong()) } }
+    }
+
+    Function("tvCancel") { tv.cancelVideo() }
+
     AsyncFunction("tvPrepareLocal") Coroutine { uri: String, size: Double, video: Boolean ->
       withContext(Dispatchers.IO) { tv.prepareLocal(uri, size.toLong(), video) }
     }
@@ -407,7 +431,7 @@ class PgNativeModule : Module() {
     OnDestroy {
       try { tv.stop() } catch (_: Exception) {}
       synchronized(httpLock) { http?.stop() }
-      holdWifi(false)
+      releaseAllWifi()
       TransferService.onStopRequested = null
       synchronized(smbLock) { closeAll() }
     }
@@ -976,6 +1000,8 @@ class PgNativeModule : Module() {
     SmbCore.mkdirs(sh, dir)
     val bytes = megabytes.toLong() shl 20
     val target = if (dir.isBlank()) ".pixelguard-vitesse" else "$dir/.pixelguard-vitesse"
+    // Compté, et ne lève pas : le false du finally ne rend que cette demande-ci (la télé, par
+    // exemple, garde la sienne).
     holdWifi(true)
     val start = System.nanoTime()
     try {
@@ -1062,6 +1088,11 @@ class PgNativeModule : Module() {
       return mapOf("bytes" to sent.toDouble(), "md5" to SmbCore.hex(digest.digest()))
     } catch (e: SmbCore.Cancelled) {
       throw e
+    } catch (e: SmbCore.Busy) {
+      // Le PC tient encore le « .part » ouvert. S'il était à nous (envoi coupé à l'instant), on
+      // garde la trace pour reprendre au prochain essai, comme sur iPhone ; sinon on l'oublie.
+      if (!mayResume) done = true
+      throw e
     } catch (e: com.hierynomus.protocol.transport.TransportException) {
       throw e
     } catch (e: com.hierynomus.smbj.common.SMBRuntimeException) {
@@ -1086,6 +1117,37 @@ class PgNativeModule : Module() {
     val local = expectedMd5.ifBlank { openOriginal(uri).use { SmbCore.md5(it, cancel) } }
     val remote = SmbCore.md5Remote(ensureShare(), remotePath, size, maxRead, cancel)
     return mapOf("same" to (local == remote), "local" to local, "remote" to remote, "missing" to (remote == null))
+  }
+
+  /** Vignette d'un média de la galerie, gardée en cache (un fichier JPEG par média et par taille). */
+  private fun mediaThumb(uriString: String, px: Int): String? {
+    val uri = Uri.parse(uriString)
+    if (uri.scheme != "content" || uri.authority != "media") return null
+    val dir = File(context.cacheDir, "pg-thumbs").apply { mkdirs() }
+    val key = java.security.MessageDigest.getInstance("SHA-1").digest(uriString.toByteArray())
+      .joinToString("") { "%02x".format(it) }
+    val out = File(dir, "$key-$px.jpg")
+    if (out.isFile && out.length() > 0) return Uri.fromFile(out).toString()
+    val bmp = try {
+      context.contentResolver.loadThumbnail(uri, android.util.Size(px, px), null)
+    } catch (e: Exception) {
+      return null
+    }
+    // Un nom temporaire propre à chaque appel : deux demandes de la même vignette ne s'écrasent pas.
+    val tmp = File.createTempFile("$key-", ".tmp", dir)
+    try {
+      val ok = java.io.FileOutputStream(tmp).use { bmp.compress(android.graphics.Bitmap.CompressFormat.JPEG, 85, it) }
+      if (!ok || tmp.length() == 0L || !(tmp.renameTo(out) || out.isFile)) {
+        tmp.delete()
+        return null
+      }
+    } catch (e: Exception) {
+      tmp.delete()
+      return null
+    } finally {
+      bmp.recycle()
+    }
+    return Uri.fromFile(out).toString()
   }
 
   // Un fichier du PC en grand dans l'appli : copié dans le cache (un seul à la fois). Une vidéo
@@ -1215,27 +1277,63 @@ class PgNativeModule : Module() {
     }
   }
 
-  @Suppress("DEPRECATION")
+  /**
+   * Compté : la sauvegarde, la vérification, la télé et les outils le demandent chacun de leur
+   * côté. Sans compteur, fermer la télé pendant une sauvegarde relâchait le Wi-Fi de la
+   * sauvegarde. Verrous pris à la première demande, rendus quand la dernière se termine.
+   * Ne lève jamais : chaque true doit pouvoir compter sur son false (le JS et speedTest l'appellent
+   * hors de leur try). Sans les verrous, le transfert marche quand même, en plus lent.
+   */
   private fun holdWifi(on: Boolean) {
-    if (on) {
-      if (wifiLock?.isHeld == true) return
-      val wm = context.applicationContext.getSystemService(Context.WIFI_SERVICE) as WifiManager
+    synchronized<Unit>(wifiGuard) {
+      if (on) {
+        wifiHolders++
+        // Pris au premier ; repris aussi si une demande précédente n'avait pas pu les prendre.
+        if (wifiLock?.isHeld != true || wifiLockPerf?.isHeld != true) {
+          try { acquireWifiLocks() } catch (_: Exception) {}
+        }
+      } else {
+        // Jamais sous zéro : un false de trop ne doit pas manger la demande d'un autre.
+        if (wifiHolders > 0) wifiHolders--
+        if (wifiHolders == 0) releaseWifiLocks()
+      }
+    }
+  }
+
+  /** Arrêt du module (rechargement du JS) : plus personne ne tient le Wi-Fi. */
+  private fun releaseAllWifi() {
+    synchronized(wifiGuard) {
+      wifiHolders = 0
+      releaseWifiLocks()
+    }
+  }
+
+  /** À appeler sous wifiGuard. Chaque verrou à part : on ne remplace jamais un verrou encore tenu. */
+  @Suppress("DEPRECATION")
+  private fun acquireWifiLocks() {
+    val wm = context.applicationContext.getSystemService(Context.WIFI_SERVICE) as WifiManager
+    if (wifiLock?.isHeld != true) {
       wifiLock = wm.createWifiLock(WifiManager.WIFI_MODE_FULL_LOW_LATENCY, "pixelguard-transfer").apply {
         setReferenceCounted(false)
         acquire()
       }
-      // Basse latence ne vaut qu'écran allumé et appli au premier plan. Écran éteint, ce verrou-ci
-      // garde le Wi-Fi hors économie d'énergie (jusqu'à Android 13 ; ensuite Android l'ignore).
+    }
+    // Basse latence ne vaut qu'écran allumé et appli au premier plan. Écran éteint, ce verrou-ci
+    // garde le Wi-Fi hors économie d'énergie (jusqu'à Android 13 ; ensuite Android l'ignore).
+    if (wifiLockPerf?.isHeld != true) {
       wifiLockPerf = wm.createWifiLock(WifiManager.WIFI_MODE_FULL_HIGH_PERF, "pixelguard-transfer-perf").apply {
         setReferenceCounted(false)
         acquire()
       }
-    } else {
-      try { wifiLock?.release() } catch (_: Exception) {}
-      try { wifiLockPerf?.release() } catch (_: Exception) {}
-      wifiLock = null
-      wifiLockPerf = null
     }
+  }
+
+  /** À appeler sous wifiGuard. */
+  private fun releaseWifiLocks() {
+    try { wifiLock?.release() } catch (_: Exception) {}
+    try { wifiLockPerf?.release() } catch (_: Exception) {}
+    wifiLock = null
+    wifiLockPerf = null
   }
 
   // ===================== Divers

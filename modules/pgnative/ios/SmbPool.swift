@@ -191,6 +191,8 @@ final class SmbPool {
     case Int(PGS_EXISTS): return PgError("EXISTS", "Déjà sur le PC sous ce nom")
     case Int(PGS_CANCELLED): return PgError("CANCELLED", "Arrêté")
     case Int(PGS_TOO_BIG): return PgError("TOO_BIG", msg.isEmpty ? "Trop lourd" : msg)
+    case Int(PGS_SOURCE): return PgError("SOURCE", msg.isEmpty ? "Lecture de l'original interrompue" : msg)
+    case Int(PGS_CHANGED): return PgError("CHANGED", msg.isEmpty ? "Ce fichier a changé sur le téléphone" : msg)
     case Int(PGS_NOT_ENCRYPTED):
       return PgError("NOT_ENCRYPTED", "Ce PC n'a pas accepté le chiffrement : rien n'a été envoyé. Chez toi, tu peux couper le chiffrement dans les réglages de ce PC.")
     case Int(PGS_BUSY):

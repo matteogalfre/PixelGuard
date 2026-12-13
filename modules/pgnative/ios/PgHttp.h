@@ -24,7 +24,10 @@ int pgh_add(const char *path, const char *type, const char *download, const uint
  * Démarrer et arrêter peuvent venir de fils différents : ils passent un par un.
  */
 int pgh_start(int port, char *ip, size_t iplen);
-/** Arrête le serveur, même au milieu d'une requête (200 ms au plus). Sans effet s'il est arrêté. */
+/**
+ * Arrête le serveur et attend la fin de ses connexions, même au milieu d'une requête (200 ms au
+ * plus). Sans effet s'il est arrêté.
+ */
 void pgh_stop(void);
 /** L'adresse IPv4 privée du téléphone sur le Wi-Fi (en0), "" si aucune. */
 void pgh_local_ipv4(char *out, size_t len);

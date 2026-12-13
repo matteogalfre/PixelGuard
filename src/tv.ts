@@ -3,6 +3,7 @@
 // Tout le réseau passe par le natif (Android seulement pour l'instant).
 import { Platform } from 'react-native';
 
+import { t } from './i18n';
 import { Pg } from './native';
 
 export type TvService = { type: string; url: string };
@@ -46,7 +47,7 @@ function resolveUrl(path: string, base: string): string {
 }
 
 async function http(url: string, method: 'GET' | 'POST', headers: Record<string, string> = {}, body = '', timeoutMs = 6000) {
-  if (!Pg.tvHttp) throw new TvError('Indisponible');
+  if (!Pg.tvHttp) throw new TvError(t.err.unsupported);
   return Pg.tvHttp(url, method, headers, body, timeoutMs);
 }
 
@@ -97,12 +98,6 @@ export async function discover(timeoutMs = 3500): Promise<TvDevice[]> {
   return [...unique.values()];
 }
 
-const UPNP_ERRORS: Record<number, string> = {
-  701: 'transition impossible',
-  714: 'type de fichier refusé',
-  716: 'fichier introuvable',
-  718: 'instance invalide',
-};
 
 async function soap(service: TvService, action: string, args: Record<string, string | number> = {}): Promise<string> {
   const body =
@@ -116,7 +111,7 @@ async function soap(service: TvService, action: string, args: Record<string, str
   const res = await http(service.url, 'POST', { 'Content-Type': 'text/xml; charset="utf-8"', SOAPAction: `"${service.type}#${action}"` }, body);
   if (res.status < 200 || res.status >= 300) {
     const code = Number(tag(res.body, 'errorCode')) || null;
-    throw new TvError(`${action}${code ? ` · ${UPNP_ERRORS[code] ?? code}` : ` · ${res.status}`}`, code);
+    throw new TvError(`${action}${code ? ` · ${t.err.upnp[code] ?? code}` : ` · ${res.status}`}`, code);
   }
   return res.body;
 }

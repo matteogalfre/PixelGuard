@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { View, type StyleProp, type ViewStyle } from 'react-native';
 
-import { isVideo, pcThumbnail, type PcFile } from '../pcTools';
+import { isVideo, pcThumbnail, type PcFile, type PcThumbnail } from '../pcTools';
 import { Icon, Thumb } from './kit';
 
 // Les vignettes se lisent sur le PC (64 Ko chacune) : 4 à la fois au plus, et seulement pour les
@@ -26,7 +26,7 @@ async function limited<T>(fn: () => Promise<T>, wanted: () => boolean): Promise<
 
 /** La vignette d'un fichier du PC (rangée dans son EXIF), ou `uri` si on a déjà mieux. */
 export function PcThumb({ file, size, uri, radius = 10, style }: { file: PcFile; size: number | `${number}%`; uri?: string | null; radius?: number; style?: StyleProp<ViewStyle> }) {
-  const [thumb, setThumb] = useState<string | null>(null);
+  const [thumb, setThumb] = useState<PcThumbnail | null>(null);
   useEffect(() => {
     if (uri) return;
     let alive = true;
@@ -39,7 +39,8 @@ export function PcThumb({ file, size, uri, radius = 10, style }: { file: PcFile;
   }, [file.path, uri]);
   return (
     <View>
-      <Thumb uri={uri ?? thumb ?? undefined} size={size} radius={radius} style={style} />
+      {/* `uri` (déjà préparée) est droite ; la vignette EXIF demande parfois un quart de tour. */}
+      <Thumb uri={uri ?? thumb?.uri} rotate={uri ? 0 : thumb?.rotate} size={size} radius={radius} style={style} />
       {isVideo(file.name) ? (
         <View style={{ position: 'absolute', left: 6, bottom: 6 }}>
           <Icon name="play-circle" size={20} color="#FFFFFF" />

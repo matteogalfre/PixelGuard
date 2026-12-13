@@ -28,23 +28,39 @@ import kotlin.math.roundToInt
  * parle en HTTP (SOAP) et lui sert les fichiers avec TvServer :
  * - une photo est lue sur le PC puis réduite à la taille d'un écran 4K, en JPEG (la télé
  *   l'affiche vite, et le HEIC ou une très grande photo passent quand même) ;
- * - une vidéo est lue sur le PC au fil de ce que la télé demande, sans copie sur le téléphone ;
+ * - une vidéo est d'abord copiée en entier sur le téléphone (bufferVideo), puis servie depuis
+ *   cette copie : lue au fil de l'eau sur le PC, elle saccadait sur la télé. Sans la place
+ *   pour la copier, ou au-delà de 4 Go, elle est lue sur le PC au fil de ce que la télé demande ;
  * - les photos et vidéos du téléphone lui-même passent de la même façon, depuis la galerie.
  */
 internal class TvCast(
   private val context: () -> Context,
   private val share: () -> DiskShare,
   private val maxRead: () -> Int,
+  private val progress: (Long) -> Unit,
 ) {
   private sealed class Entry
-  private class Local(val file: File) : Entry()
+  private class Local(val file: File, val mime: String = "image/jpeg", val video: Boolean = false, val source: String = "") : Entry()
   private class Remote(val path: String, val size: Long, val mime: String) : Entry()
   private class Phone(val uri: android.net.Uri, val size: Long, val mime: String) : Entry()
+  /**
+   * Une vidéo du PC en train d'être copiée sur le téléphone. La télé est servie depuis la copie pour
+   * ce qui est déjà arrivé, et directement depuis le PC pour le reste (beaucoup de vidéos rangent
+   * leur index à la fin : la télé le demande d'abord, sans attendre la fin de la copie).
+   */
+  private class Copy(val file: File, val path: String, val size: Long, val mime: String, val source: String) : Entry() {
+    @Volatile var written = 0L
+    @Volatile var done = false
+    @Volatile var failed = false
+  }
 
   private val entries = LinkedHashMap<String, Entry>()
   private val lock = Any()
   private var server: TvServer? = null
   private var boundIp: String? = null
+
+  /** Change à chaque nouvelle vidéo à copier, et pour arrêter la copie en cours. */
+  @Volatile private var videoGen = 0
 
   private fun dir() = File(context().cacheDir, "pg-tv").apply { mkdirs() }
 
@@ -63,6 +79,7 @@ internal class TvCast(
   }
 
   fun stop() {
+    cancelVideo()
     synchronized(lock) {
       server?.stop()
       server = null
@@ -123,6 +140,85 @@ internal class TvCast(
     )
   }
 
+  /** Arrête la copie de vidéo en cours (on est passé à autre chose). */
+  fun cancelVideo() {
+    synchronized(lock) { videoGen++ }
+  }
+
+  /**
+   * Copie une vidéo du PC sur le téléphone, en arrière-plan, pour la donner à la télé, avec la
+   * progression (événement « tv »). Une seule vidéo copiée à la fois : la suivante arrête la
+   * précédente, et la copie d'avant est effacée. Si la vidéo est trop lourde (plus de 4 Go) ou
+   * s'il n'y a pas la place (la vidéo plus une marge), on revient à la lecture au fil de l'eau
+   * sur le PC (« buffered » à false).
+   */
+  fun bufferVideo(path: String, size: Long): Map<String, Any?> {
+    val mime = videoMime(path)
+    // Déjà copiée (on revient sur la même vidéo) : on la redonne sans la recopier.
+    val source = "$path|$size"
+    synchronized(lock) {
+      entries.entries.firstOrNull { (_, e) -> e is Local && e.video && e.source == source && e.file.isFile }?.let { (t, e) ->
+        val f = (e as Local).file
+        return mapOf("token" to t, "uri" to null, "mime" to mime, "size" to f.length().toDouble(), "width" to 0, "height" to 0, "buffered" to true, "have" to f.length().toDouble())
+      }
+      // Ou encore en train d'être copiée : on reprend la même copie.
+      entries.entries.firstOrNull { (_, e) -> e is Copy && e.source == source && !e.failed }?.let { (t, e) ->
+        val cp = e as Copy
+        val have = if (cp.done) size else cp.written
+        return mapOf("token" to t, "uri" to null, "mime" to mime, "size" to size.toDouble(), "width" to 0, "height" to 0, "buffered" to true, "have" to have.toDouble())
+      }
+    }
+    // Une autre vidéo : celle qu'on copiait avant s'arrête (après les reprises ci-dessus, pour ne
+    // pas couper la copie qu'on vient de reprendre).
+    val gen = synchronized(lock) { ++videoGen }
+    val token = UUID.randomUUID().toString().replace("-", "")
+    val folder = dir()
+    // Marge : 1 Go, ou 10 % du stockage s'il est plus grand. Remplir le téléphone presque à ras
+    // gênerait tout le reste (photos, mises à jour) le temps de la vidéo.
+    val margin = max(1L shl 30, folder.totalSpace / 10)
+    // Au-delà de 4 Go, la copie ferait attendre plusieurs minutes avant la première image.
+    if (size > BUFFER_MAX || folder.usableSpace < size + margin) {
+      remember(token, Remote(path, size, mime))
+      return mapOf("token" to token, "uri" to null, "mime" to mime, "size" to size.toDouble(), "width" to 0, "height" to 0, "buffered" to false)
+    }
+    val ext = path.substringAfterLast('.', "mp4").lowercase().take(5)
+    val out = File(folder, "$token.$ext")
+    // Pris ici : sans connexion au PC, l'erreur remonte tout de suite à l'appli (elle se reconnecte).
+    val sh = share()
+    val chunk = maxRead()
+    val c = Copy(out, path, size, mime, source)
+    synchronized(lock) {
+      if (videoGen != gen) throw SmbCore.Cancelled()
+      remember(token, c)
+    }
+    // La copie continue en arrière-plan ; l'appli suit sa progression (événement « tv », -1 si elle
+    // échoue) et donne la vidéo à la télé dès qu'assez est arrivé.
+    Thread({
+      var last = 0L
+      try {
+        FileOutputStream(out).use { stream ->
+          SmbCore.download(sh, path, size, chunk, stream, { n ->
+            c.written = n
+            val now = System.currentTimeMillis()
+            if (now - last >= 250 || n >= size) {
+              last = now
+              progress(n)
+            }
+          }, { videoGen != gen })
+        }
+        c.done = true
+        progress(size)
+      } catch (e: Exception) {
+        c.failed = true
+        synchronized(lock) { entries.values.remove(c) }
+        out.delete()
+        // Arrêtée parce qu'on est passé à autre chose : rien à signaler.
+        if (videoGen == gen) progress(-1)
+      }
+    }, "pg-tv-copie").start()
+    return mapOf("token" to token, "uri" to null, "mime" to mime, "size" to size.toDouble(), "width" to 0, "height" to 0, "buffered" to true, "have" to 0.0)
+  }
+
   /**
    * Pareil pour une photo ou une vidéo du téléphone (adresse de la galerie, content://media/…) :
    * la photo est réduite en JPEG, la vidéo est servie telle quelle depuis la galerie.
@@ -169,13 +265,20 @@ internal class TvCast(
   private fun remember(token: String, e: Entry) {
     val dropped = ArrayList<Entry>()
     synchronized(lock) {
+      // Une vidéo copiée à la fois : elles sont lourdes.
+      if ((e is Local && e.video) || e is Copy) {
+        for (k in entries.filterValues { (it is Local && it.video) || it is Copy }.keys.toList()) entries.remove(k)?.let { dropped.add(it) }
+      }
       entries[token] = e
       while (entries.size > 16) {
         val first = entries.keys.first()
         entries.remove(first)?.let { dropped.add(it) }
       }
     }
-    for (d in dropped) if (d is Local) d.file.delete()
+    for (d in dropped) {
+      if (d is Local) d.file.delete()
+      if (d is Copy) d.file.delete()
+    }
   }
 
   private fun open(token: String): TvServer.Media? {
@@ -185,9 +288,9 @@ internal class TvCast(
         if (!e.file.isFile) return null
         val raf = RandomAccessFile(e.file, "r")
         object : TvServer.Media {
-          override fun mime() = "image/jpeg"
+          override fun mime() = e.mime
           override fun size() = raf.length()
-          override fun video() = false
+          override fun video() = e.video
           override fun read(offset: Long, buf: ByteArray, len: Int): Int {
             raf.seek(offset)
             return raf.read(buf, 0, len)
@@ -215,6 +318,39 @@ internal class TvCast(
           }
         }
       }
+      is Copy -> {
+        val raf = try { RandomAccessFile(e.file, "r") } catch (x: Exception) { null }
+        val chunk = max(4096, min(TvServer.CHUNK, maxRead()))
+        // Ouvert sur le PC seulement si la télé demande plus loin que la copie.
+        var remote: com.hierynomus.smbj.share.File? = null
+        object : TvServer.Media {
+          override fun mime() = e.mime
+          override fun size() = e.size
+          override fun video() = true
+          override fun read(offset: Long, buf: ByteArray, len: Int): Int {
+            val have = if (e.done) e.size else e.written
+            if (raf != null && offset < have) {
+              raf.seek(offset)
+              return raf.read(buf, 0, min(len.toLong(), have - offset).toInt())
+            }
+            if (offset >= e.size) return -1
+            val f = remote ?: try {
+              SmbCore.openRead(share(), e.path)
+            } catch (x: Exception) {
+              throw IOException("PC injoignable", x)
+            }?.also { remote = it } ?: throw IOException("Vidéo introuvable sur le PC")
+            return try {
+              SmbCore.readOpen(f, buf, offset, min(len, chunk))
+            } catch (x: Exception) {
+              throw IOException("Lecture coupée", x)
+            }
+          }
+          override fun close() {
+            try { raf?.close() } catch (_: Exception) {}
+            try { remote?.close() } catch (_: Exception) {}
+          }
+        }
+      }
       is Remote -> {
         val f = try {
           SmbCore.openRead(share(), e.path)
@@ -238,6 +374,9 @@ internal class TvCast(
   }
 
   companion object {
+    /** Plus lourde, une vidéo est lue au fil de l'eau sur le PC plutôt que copiée d'abord. */
+    private const val BUFFER_MAX = 4L shl 30
+
     fun videoMime(path: String): String = when (path.substringAfterLast('.', "").lowercase()) {
       "mov" -> "video/quicktime"
       "3gp", "3g2" -> "video/3gpp"
@@ -268,8 +407,12 @@ internal class TvCast(
       lock.setReferenceCounted(false)
       lock.acquire()
       val found = LinkedHashMap<String, Map<String, String>>()
-      val socket = if (bind != null) DatagramSocket(InetSocketAddress(bind, 0)) else DatagramSocket()
+      var opened: DatagramSocket? = null
       try {
+        // Créé dans le try : s'il lève (le Wi-Fi vient de changer, l'adresse n'existe plus), le
+        // verrou multicast est quand même rendu.
+        val socket = if (bind != null) DatagramSocket(InetSocketAddress(bind, 0)) else DatagramSocket()
+        opened = socket
         socket.soTimeout = 400
         val message = listOf(
           "M-SEARCH * HTTP/1.1",
@@ -300,7 +443,7 @@ internal class TvCast(
           }
         }
       } finally {
-        socket.close()
+        try { opened?.close() } catch (_: Exception) {}
         lock.release()
       }
       return found.values.toList()

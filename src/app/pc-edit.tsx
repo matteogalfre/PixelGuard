@@ -151,8 +151,8 @@ export default function PcEdit() {
       setIdentity(r.pc.identity ?? '');
       setEncrypt(r.pc.encrypt);
       setSecure(r.encrypted);
-      await app.savePc(r.pc, p.password);
-      setSavedId(r.pc.id);
+      // Le même PC déjà connu (QR rescanné) : c'est lui qui est mis à jour, sous son id.
+      setSavedId(await app.savePc(r.pc, p.password));
       setReady(true);
       success();
     } catch (e) {
@@ -184,8 +184,7 @@ export default function PcEdit() {
       });
       setSecure(info2.encrypted);
       await Pg.testWrite(next.folder);
-      await app.savePc(next, password);
-      setSavedId(next.id);
+      setSavedId(await app.savePc(next, password));
       setReady(true);
       success();
     } catch (e) {

@@ -663,11 +663,20 @@ int pgs_upload(pgs_conn *c, pgs_source *src, const char *target, int64_t expecte
         cancelled = 1;
         break;
       }
-      seterr(err, errlen, "Lecture de l'original interrompue");
-      result = PGS_TRANSFER;
+      // Souvent une vidéo iCloud que PhotoKit n'a pas fini de rapatrier : ce qui est déjà écrit
+      // reste bon, on le garde pour reprendre au lieu de tout recommencer.
+      seterr(err, errlen, "Lecture de l'original interrompue (photo iCloud pas encore sur l'iPhone ?)");
+      result = PGS_SOURCE;
+      resumable = keep;
       break;
     }
     if (n == 0) break;
+    if (expected >= 0 && issued + n > expected) {
+      // Plus long qu'annoncé : inutile d'envoyer la suite, la copie serait refusée à la fin.
+      seterr(err, errlen, "Ce fichier a changé sur le téléphone depuis la liste : il partira à la prochaine sauvegarde");
+      result = PGS_CHANGED;
+      break;
+    }
     MD5Update(&md5, s->buf, (unsigned)n);
     // DEPTH+1 tampons : on remplit le suivant pendant que les DEPTH autres sont en vol.
     while (count >= PGS_DEPTH) {

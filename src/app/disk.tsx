@@ -124,7 +124,10 @@ export default function Disk() {
   const [error, setError] = useState('');
   const [picking, setPicking] = useState(false);
   const [busy, setBusy] = useState(false);
-  const [sentAt, setSentAt] = useState(0);
+  // Demande envoyée : on retient la dernière demande que le PC avait traitée (son heure à lui), et
+  // le choix se referme quand elle change. Jamais l'heure du téléphone contre celle du PC.
+  const [sent, setSent] = useState<{ before: string } | null>(null);
+  const sentAt = sent ? 1 : 0;
   const alive = useRef(true);
 
   const load = useCallback(
@@ -158,17 +161,17 @@ export default function Disk() {
 
   // La demande est traitée : on referme le choix du disque.
   useEffect(() => {
-    if (report && sentAt && Date.parse(report.requestAt) > sentAt) {
-      setSentAt(0);
+    if (report && sent && report.requestAt && report.requestAt !== sent.before) {
+      setSent(null);
       setPicking(false);
     }
-  }, [report, sentAt]);
+  }, [report, sent]);
 
   async function send(r: Parameters<typeof requestDisk>[2]) {
     setBusy(true);
     try {
       await requestDisk(app.pc, app.password, r);
-      setSentAt(Date.now() - 5_000);
+      setSent({ before: report?.requestAt ?? '' });
     } catch (e) {
       Alert.alert('PixelGuard', errorMessage(e));
     } finally {

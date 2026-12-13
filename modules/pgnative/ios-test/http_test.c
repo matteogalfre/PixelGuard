@@ -99,13 +99,27 @@ int main(int argc, char **argv) {
   snprintf(c, sizeof(c), "curl -s -m 2 -o /dev/null -w '%%{http_code}' http://127.0.0.1:%d/ || true", port);
   run("sur 127.0.0.1 (000 = n'écoute pas)", c);
 
-  // Un client qui ne dit rien occupe le serveur 5 s au plus, pas indéfiniment.
+  // Un client qui ne dit rien (Chrome en ouvre d'avance) a son propre fil : les autres passent.
   int slow = silent_client(ip, port);
+  usleep(100 * 1000);
   double t = now();
   snprintf(c, sizeof(c), "curl -s -m 15 -o /dev/null -w '%%{http_code}' http://%s:%d/", ip, port);
-  run("après un client muet", c);
-  printf("servi en %.1f s (5 s au plus attendu)\n", now() - t);
+  run("pendant un client muet", c);
+  printf("servi en %.1f s (moins d'1 s attendu)\n", now() - t);
   if (slow >= 0) close(slow);
+
+  // Au plus 8 connexions à la fois : la neuvième est fermée tout de suite, puis tout repart.
+  int mute[8];
+  for (int i = 0; i < 8; i++) mute[i] = silent_client(ip, port);
+  usleep(400 * 1000);
+  t = now();
+  run("9e connexion avec 8 clients muets (000 = fermée)", c);
+  printf("refusée en %.1f s (moins d'1 s attendu)\n", now() - t);
+  for (int i = 0; i < 8; i++) {
+    if (mute[i] >= 0) close(mute[i]);
+  }
+  usleep(400 * 1000);
+  run("après leur départ", c);
 
   // L'arrêt n'attend pas un client muet.
   slow = silent_client(ip, port);

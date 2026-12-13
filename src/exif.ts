@@ -174,6 +174,21 @@ export function thumbnailFromHead(bytes: Uint8Array): Uint8Array | null {
   return thumb[0] === 0xff && thumb[1] === 0xd8 ? thumb : null;
 }
 
+/**
+ * De combien tourner la photo (0, 90, 180 ou 270 degrés, sens des aiguilles d'une montre) pour
+ * la voir droite, d'après l'orientation EXIF (IFD0, 0x0112). La vignette de l'EXIF est rangée
+ * comme le capteur l'a vue : sans ce quart de tour, une photo prise en hauteur paraît couchée.
+ * Les orientations en miroir (rares) sont tournées sans être retournées.
+ */
+export function rotationFromHead(bytes: Uint8Array): number {
+  const t = findTiff(bytes);
+  if (!t || u16(t, 2) !== 42) return 0;
+  const e = entries(t, u32(t, 4)).find((x) => x.tag === 0x0112);
+  if (!e) return 0;
+  const o = u16(t, e.at);
+  return o === 3 || o === 4 ? 180 : o === 5 || o === 6 ? 90 : o === 7 || o === 8 ? 270 : 0;
+}
+
 /** UTF-8 vers texte (Hermes n'a pas toujours TextDecoder). */
 export function utf8(bytes: Uint8Array): string {
   let out = '';

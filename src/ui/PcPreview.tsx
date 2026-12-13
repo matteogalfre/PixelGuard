@@ -40,7 +40,7 @@ export function PcPreview({ file, onClose }: { file: PcFile | null; onClose: () 
               {file ? `${humanBytes(file.size, lang)} · ${file.path}` : ''}
             </Text>
           </View>
-          <Pressable onPress={onClose} accessibilityRole="button" accessibilityLabel={t.back} hitSlop={14}>
+          <Pressable onPress={onClose} accessibilityRole="button" accessibilityLabel={t.close} hitSlop={14}>
             <Icon name="close" size={28} color="#FFFFFF" />
           </Pressable>
         </View>

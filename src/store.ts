@@ -43,6 +43,17 @@ export const emptySettings: PcSettings = { id: '', host: '', name: '', share: ''
 
 export const newPcId = () => `pc${Date.now().toString(36)}`;
 
+/**
+ * Deux réglages qui visent le même PC : même nom annoncé (NetBIOS) et même partage, ou, sans
+ * nom connu, même adresse et même partage.
+ */
+export function samePc(a: PcSettings, b: PcSettings): boolean {
+  const eq = (x?: string, y?: string) => !!x && !!y && x.toLowerCase() === y.toLowerCase();
+  if (!eq(a.share, b.share)) return false;
+  if (a.identity && b.identity) return eq(a.identity, b.identity);
+  return eq(a.host, b.host);
+}
+
 const K_PCS = 'pcs';
 const K_ACTIVE = 'activePc';
 const K_ALBUMS = 'albums';
@@ -163,6 +174,16 @@ export type Run = {
   encrypted: boolean;
 };
 
+/**
+ * Le résumé de la dernière comparaison avec le PC, pour une sélection donnée (albums, type,
+ * période, rangement, PC) : affiché tout de suite à l'ouverture, le temps que la nouvelle
+ * comparaison se fasse.
+ */
+export type Snapshot = { key: string; at: number; already: number; total: number; missing: number; missingBytes: number };
+const K_SNAPSHOT = 'snapshot';
+export const loadSnapshot = () => readJson<Snapshot | null>(K_SNAPSHOT, null);
+export const saveSnapshot = (s: Snapshot) => AsyncStorage.setItem(K_SNAPSHOT, JSON.stringify(s)).catch(() => {});
+
 const HISTORY_MAX = 100;
 
 export async function loadHistory(): Promise<Run[]> {
@@ -194,10 +215,12 @@ export async function loadIndex(pcId: string): Promise<CopyIndex> {
   if (!pcId) return {};
   const cached = indexCache.get(pcId);
   if (cached) return { ...cached };
-  let raw: string | null = null;
+  // Une lecture ratée (erreur du téléphone) remonte : surtout pas d'index vide en cache, que le
+  // prochain enregistrement écrirait par-dessus le vrai.
+  const raw = await Pg.loadText(indexFile(pcId));
   try {
-    raw = await Pg.loadText(indexFile(pcId));
     const index = raw ? (JSON.parse(raw) as CopyIndex) : {};
+    if (!index || typeof index !== 'object' || Array.isArray(index)) throw new Error('index');
     indexCache.set(pcId, index);
     return { ...index };
   } catch {
@@ -212,6 +235,13 @@ export async function loadIndex(pcId: string): Promise<CopyIndex> {
 // Les changements d'un même PC passent un par un, chacun sur la dernière version enregistrée :
 // une comparaison et une sauvegarde qui finissent en même temps ne s'effacent plus.
 const queues = new Map<string, Promise<void>>();
+
+/** Oublie l'index d'un PC qu'on retire (fichier vidé, cache effacé). */
+export async function forgetIndex(pcId: string): Promise<void> {
+  if (!pcId) return;
+  indexCache.delete(pcId);
+  await Pg.saveText(indexFile(pcId), '').catch(() => {});
+}
 
 export function patchIndex(pcId: string, patch: IndexPatch): Promise<void> {
   if (!pcId || (!patch.del?.length && !Object.keys(patch.set ?? {}).length)) return Promise.resolve();

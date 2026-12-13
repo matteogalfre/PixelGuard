@@ -1,5 +1,5 @@
 // Ce qu'on montre en grand ou sur la télé : une photo (ou vidéo) du PC, ou du téléphone.
-import { isVideo, prepareForTv, previewPcFile, type PcFile } from './pcTools';
+import { bufferVideoForTv, isVideo, prepareForTv, previewPcFile, type PcFile } from './pcTools';
 import { Pg, type MediaItem } from './native';
 import type { PcSettings } from './store';
 
@@ -37,4 +37,11 @@ export async function prepareItem(pc: PcSettings, password: string, it: ShowItem
     return { uri: r.uri, token: r.token, mime: r.mime, size: r.size };
   }
   return { uri: await previewPcFile(pc, password, f), token: null, mime: '', size: f.size };
+}
+
+/** Une vidéo du PC copiée sur le téléphone avant d'aller sur la télé ; `onProgress` de 0 à 1. */
+export async function bufferForTv(pc: PcSettings, password: string, it: ShowItem, onProgress: (ratio: number) => void, wanted: () => boolean): Promise<Prepared> {
+  const f = it.pc as PcFile;
+  const r = await bufferVideoForTv(pc, password, f, (bytes) => onProgress(f.size ? Math.min(1, bytes / f.size) : 0), wanted);
+  return { uri: r.uri, token: r.token, mime: r.mime, size: r.size };
 }

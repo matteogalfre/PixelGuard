@@ -41,6 +41,14 @@ final class Gallery {
     }
   }
 
+  /** Retrouver un média par son identifiant, même masqué ou image d'une rafale. */
+  private static func byIdOptions() -> PHFetchOptions {
+    let o = PHFetchOptions()
+    o.includeAllBurstAssets = true
+    o.includeHiddenAssets = true
+    return o
+  }
+
   private static func fetchOptions() -> PHFetchOptions {
     let o = PHFetchOptions()
     o.predicate = NSPredicate(format: "mediaType == %d OR mediaType == %d", PHAssetMediaType.image.rawValue, PHAssetMediaType.video.rawValue)
@@ -49,6 +57,8 @@ final class Gallery {
     // Chaque image d'une rafale est son propre média : sans ça, seule l'image représentative
     // était listée, et les autres n'arrivaient jamais sur le PC.
     o.includeAllBurstAssets = true
+    // Les photos masquées aussi : sinon elles ne partaient jamais sur le PC, sans que rien le dise.
+    o.includeHiddenAssets = true
     return o
   }
 
@@ -264,7 +274,7 @@ final class Gallery {
   func reader(for uri: String) throws -> AssetReader {
     try authorized()
     guard let (id, kind) = Self.parse(uri),
-          let asset = PHAsset.fetchAssets(withLocalIdentifiers: [id], options: nil).firstObject,
+          let asset = PHAsset.fetchAssets(withLocalIdentifiers: [id], options: Self.byIdOptions()).firstObject,
           let res = Self.resources(of: asset).first(where: { $0.kind == kind })?.res else {
       throw PgError("NO_FILE", "Fichier introuvable sur le téléphone")
     }
@@ -311,7 +321,7 @@ final class Gallery {
       }
     }
     var whole: [PHAsset] = []
-    PHAsset.fetchAssets(withLocalIdentifiers: Array(kinds.keys), options: nil).enumerateObjects { a, _, _ in
+    PHAsset.fetchAssets(withLocalIdentifiers: Array(kinds.keys), options: Self.byIdOptions()).enumerateObjects { a, _, _ in
       let needed = Set(Self.resources(of: a).map(\.kind))
       if !needed.isEmpty && needed.isSubset(of: kinds[a.localIdentifier] ?? []) { whole.append(a) }
     }

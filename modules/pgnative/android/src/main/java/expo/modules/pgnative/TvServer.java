@@ -8,12 +8,16 @@ import java.net.InetAddress;
 import java.net.ServerSocket;
 import java.net.Socket;
 import java.nio.charset.StandardCharsets;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.Locale;
 import java.util.Map;
-import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Executors;
+import java.util.Set;
+import java.util.concurrent.ArrayBlockingQueue;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.RejectedExecutionException;
+import java.util.concurrent.ThreadPoolExecutor;
+import java.util.concurrent.TimeUnit;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -43,26 +47,52 @@ public final class TvServer {
     Media open(String token) throws IOException;
   }
 
-  /** Temps accordé pour recevoir la demande ; l'envoi lui-même peut durer (vidéo en pause). */
+  /** Temps accordé pour recevoir la demande ; l'envoi, lui, peut durer tant qu'il avance. */
   static final int HEAD_MS = 5000;
-  static final int WRITE_MS = 30000;
+  /**
+   * Une écriture vers la télé qui n'avance plus depuis ce délai : la télé a disparu (éteinte,
+   * sortie du Wi-Fi). Java n'a pas de délai d'envoi : sans ça, le fil et le fichier resteraient
+   * pris pour toujours. Une télé en pause cesse aussi de lire : 10 minutes, pour qu'une pause
+   * ordinaire ne coupe pas la vidéo (toutes les télés ne redemandent pas la suite en repartant).
+   * Six fils servent la télé : un pris 10 minutes par une télé disparue ne gêne pas les autres.
+   */
+  static final int WRITE_MS = 10 * 60_000;
+  /** Le chien de garde passe toutes les 5 s au plus. */
+  static final int WATCH_MS = 5000;
   static final int CHUNK = 256 * 1024;
+  /** Écrit par morceaux de 64 Ko : chacun qui passe prouve que la télé lit encore. */
+  private static final int PIECE = 64 * 1024;
+  /** Six envois à la fois, huit demandes en attente : au-delà, la connexion est refusée. */
+  private static final int WORKERS = 6;
+  private static final int QUEUE = 8;
 
   private static final Pattern TOKEN = Pattern.compile("^/m/([A-Za-z0-9_-]{8,64})(?:\\.[A-Za-z0-9]{1,5})?$");
   private static final Pattern RANGE = Pattern.compile("^bytes=(\\d*)-(\\d*)$");
 
   private final ServerSocket socket;
   private final Catalog catalog;
-  private final ExecutorService workers = Executors.newFixedThreadPool(6, r -> {
-    Thread t = new Thread(r, "pixelguard-tv-req");
-    t.setDaemon(true);
-    return t;
-  });
+  // File bornée : sans borne, une télé qui ouvre des connexions en rafale les empilerait sans fin
+  // derrière six envois bloqués, et le refus (RejectedExecutionException) n'arriverait jamais.
+  private final ThreadPoolExecutor workers = new ThreadPoolExecutor(WORKERS, WORKERS, 0L, TimeUnit.MILLISECONDS,
+      new ArrayBlockingQueue<Runnable>(QUEUE), r -> {
+        Thread t = new Thread(r, "pixelguard-tv-req");
+        t.setDaemon(true);
+        return t;
+      });
+  /** Les connexions ouvertes, pour les fermer à l'arrêt et surveiller leurs envois. */
+  private final Set<Conn> clients = Collections.newSetFromMap(new ConcurrentHashMap<Conn, Boolean>());
+  private final int stallMs;
+  private final Thread watchdog;
   private volatile boolean running = true;
   /** La seule adresse servie (la télé choisie) ; null : personne. */
   private volatile String allowed;
 
   public TvServer(int port, InetAddress bind, Catalog catalog) throws IOException {
+    this(port, bind, catalog, WRITE_MS);
+  }
+
+  /** `stallMs` : délai après lequel un envoi bloqué est coupé (raccourci pour les tests). */
+  public TvServer(int port, InetAddress bind, Catalog catalog, int stallMs) throws IOException {
     ServerSocket s;
     try {
       s = new ServerSocket(port, 16, bind);
@@ -71,9 +101,13 @@ public final class TvServer {
     }
     socket = s;
     this.catalog = catalog;
+    this.stallMs = Math.max(1, stallMs);
     Thread t = new Thread(this::loop, "pixelguard-tv");
     t.setDaemon(true);
     t.start();
+    watchdog = new Thread(this::watch, "pixelguard-tv-watch");
+    watchdog.setDaemon(true);
+    watchdog.start();
   }
 
   public int port() {
@@ -84,13 +118,22 @@ public final class TvServer {
     allowed = ip;
   }
 
+  /**
+   * Ferme tout, envois en cours compris : couper la socket est le seul moyen de débloquer un fil
+   * qui écrit vers la télé (une interruption n'y fait rien).
+   */
   public synchronized void stop() {
     running = false;
     try {
       socket.close();
     } catch (IOException ignored) {
     }
+    // Dans cet ordre : une connexion acceptée juste avant est soit déjà dans `clients` (fermée
+    // ci-dessous), soit refusée par le pool arrêté (fermée par loop).
     workers.shutdownNow();
+    watchdog.interrupt();
+    for (Conn conn : clients) conn.kill();
+    clients.clear();
   }
 
   private void loop() {
@@ -111,23 +154,105 @@ public final class TvServer {
         }
         continue;
       }
+      final Conn conn = new Conn(c);
+      clients.add(conn);
       try {
-        workers.execute(() -> {
-          try (Socket client = c) {
-            client.setSoTimeout(HEAD_MS);
-            InputStream in = client.getInputStream();
-            Request req = readRequest(in);
-            client.setSoTimeout(WRITE_MS);
-            respond(catalog, req, client.getOutputStream());
-          } catch (IOException ignored) {
-            // La télé coupe souvent la connexion (photo suivante, avance dans la vidéo) : normal.
-          }
-        });
+        workers.execute(() -> serve(conn));
       } catch (RejectedExecutionException e) {
+        // Trop de demandes à la fois, ou serveur arrêté : la télé redemandera.
+        clients.remove(conn);
+        conn.kill();
+      }
+    }
+  }
+
+  private void serve(Conn conn) {
+    try (Socket client = conn.socket) {
+      client.setSoTimeout(HEAD_MS);
+      InputStream in = client.getInputStream();
+      Request req = readRequest(in);
+      respond(catalog, req, conn);
+    } catch (Exception ignored) {
+      // La télé coupe souvent la connexion (photo suivante, avance dans la vidéo) : normal. Et rien
+      // de ce qu'elle envoie (en-tête bizarre, fichier illisible) ne doit faire tomber l'appli :
+      // une exception qui sortirait de ce fil la fermerait. On ferme la connexion, c'est tout.
+    } finally {
+      clients.remove(conn);
+    }
+  }
+
+  /** Ferme les connexions dont l'envoi n'avance plus depuis `stallMs`. */
+  private void watch() {
+    long limit = stallMs * 1_000_000L;
+    long period = Math.max(50, Math.min(WATCH_MS, stallMs / 3));
+    while (running) {
+      try {
+        Thread.sleep(period);
+      } catch (InterruptedException e) {
+        return;
+      }
+      long now = System.nanoTime();
+      for (Conn conn : clients) {
+        if (conn.stalled(now, limit)) conn.kill();
+      }
+    }
+  }
+
+  /**
+   * Une connexion de la télé, et son flux d'envoi surveillé : on note quand chaque écriture
+   * commence et finit. Une écriture qui ne finit pas veut dire que la télé ne lit plus.
+   */
+  static final class Conn extends OutputStream {
+    final Socket socket;
+    private OutputStream out;
+    private volatile long since;
+    private volatile boolean writing;
+
+    Conn(Socket socket) {
+      this.socket = socket;
+    }
+
+    private OutputStream out() throws IOException {
+      if (out == null) out = socket.getOutputStream();
+      return out;
+    }
+
+    @Override
+    public void write(int b) throws IOException {
+      write(new byte[] {(byte) b}, 0, 1);
+    }
+
+    @Override
+    public void write(byte[] b, int off, int len) throws IOException {
+      OutputStream o = out();
+      while (len > 0) {
+        int n = Math.min(len, PIECE);
+        // `since` d'abord : le chien de garde qui voit `writing` voit aussi la bonne heure.
+        since = System.nanoTime();
+        writing = true;
         try {
-          c.close();
-        } catch (IOException ignored) {
+          o.write(b, off, n);
+        } finally {
+          writing = false;
         }
+        off += n;
+        len -= n;
+      }
+    }
+
+    @Override
+    public void flush() throws IOException {
+      out().flush();
+    }
+
+    boolean stalled(long now, long limit) {
+      return writing && now - since > limit;
+    }
+
+    void kill() {
+      try {
+        socket.close();
+      } catch (IOException ignored) {
       }
     }
   }
@@ -170,6 +295,20 @@ public final class TvServer {
     return new Request(first.length > 0 ? first[0] : "", path, headers);
   }
 
+  /**
+   * Un nombre de l'en-tête Range (des chiffres seulement, vu l'expression). Trop grand pour un
+   * long (« bytes=99999999999999999999- ») : Long.parseLong lèverait, et l'appli tomberait. On le
+   * prend pour le plus grand possible : un début au-delà du fichier donne 416, une fin au-delà est
+   * ramenée à la fin du fichier, « les N derniers » donne tout le fichier.
+   */
+  private static long number(String digits) {
+    try {
+      return Long.parseLong(digits);
+    } catch (NumberFormatException e) {
+      return Long.MAX_VALUE;
+    }
+  }
+
   /** [début, fin] inclus d'une demande « Range », ou null : tout le fichier. Fin à -1 : invalide. */
   static long[] range(String header, long size) {
     if (header == null) return null;
@@ -181,12 +320,12 @@ public final class TvServer {
     long end;
     if (from.isEmpty()) {
       if (to.isEmpty()) return null;
-      long n = Long.parseLong(to);
+      long n = number(to);
       start = Math.max(0, size - n);
       end = size - 1;
     } else {
-      start = Long.parseLong(from);
-      end = to.isEmpty() ? size - 1 : Math.min(Long.parseLong(to), size - 1);
+      start = number(from);
+      end = to.isEmpty() ? size - 1 : Math.min(number(to), size - 1);
     }
     if (start >= size || start > end) return new long[] {start, -1};
     return new long[] {start, end};

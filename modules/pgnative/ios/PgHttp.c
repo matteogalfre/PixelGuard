@@ -1,4 +1,5 @@
-// Voir PgHttp.h. Une requête à la fois, GET ou HEAD de quelques pages connues, rien d'autre.
+// Voir PgHttp.h. GET ou HEAD de quelques pages connues, rien d'autre. Chaque connexion a son fil :
+// une connexion ouverte d'avance par le navigateur, qui n'envoie rien, ne bloque pas les autres.
 #include "PgHttp.h"
 
 #include <arpa/inet.h>
@@ -29,6 +30,8 @@ typedef struct {
 #define PGH_REQUEST_MS 5000
 /** On attend par tranches courtes, pour voir vite l'arrêt du serveur. */
 #define PGH_SLICE_MS 200
+/** Connexions servies en même temps. Au-delà, on ferme tout de suite : le navigateur réessaie. */
+#define PGH_CONNS 8
 
 static pgh_page pages[PGH_MAX];
 static int npages = 0;
@@ -38,6 +41,10 @@ static int listen_fd = -1;  // sous ctl
 static int started = 0;     // sous ctl : un fil tourne et devra être attendu une fois
 static pthread_t thread;    // sous ctl
 static atomic_int running = 0;
+// Les fils de connexion (détachés) encore en vie : l'arrêt attend qu'il n'y en ait plus.
+static pthread_mutex_t conns_lock = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t conns_done = PTHREAD_COND_INITIALIZER;
+static int conns = 0; // sous conns_lock
 
 void pgh_clear(void) {
   pthread_mutex_lock(&lock);
@@ -162,6 +169,10 @@ static void respond(int fd) {
   if (q) *q = 0;
   int get = strcmp(method, "GET") == 0, headonly = strcmp(method, "HEAD") == 0;
   headers h = {.len = 0, .over = 0};
+  // La page est copiée sous le verrou, puis envoyée sans lui : un client lent ne retient pas les
+  // autres, et pgh_clear peut libérer les pages sans couper un envoi en cours.
+  uint8_t *body = NULL;
+  size_t body_len = 0;
   pthread_mutex_lock(&lock);
   pgh_page *page = NULL;
   for (int i = 0; (get || headonly) && i < npages; i++) {
@@ -175,16 +186,38 @@ static void respond(int fd) {
     hadd(&h, "HTTP/1.1 200 OK\r\nContent-Type: %s\r\n", page->type);
     if (page->download) hadd(&h, "Content-Disposition: attachment; filename=\"%s\"\r\n", page->download);
     hadd(&h, "Content-Length: %zu\r\n", page->len);
+    if (get && page->len > 0) {
+      body = malloc(page->len);
+      if (body) {
+        memcpy(body, page->body, page->len);
+        body_len = page->len;
+      } else {
+        h.over = 1; // plus de mémoire : une erreur plutôt qu'une page tronquée
+      }
+    }
   }
   hadd(&h, "Cache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\nConnection: close\r\n\r\n");
+  pthread_mutex_unlock(&lock);
   if (h.over) {
     // Un type ou un nom trop long : on ne coupe pas un en-tête au milieu.
     static const char err500[] = "HTTP/1.1 500 Internal Server Error\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
     send_all(fd, err500, sizeof(err500) - 1, deadline);
-  } else if (send_all(fd, h.buf, h.len, deadline) == 0 && page && get) {
-    send_all(fd, page->body, page->len, deadline);
+  } else if (send_all(fd, h.buf, h.len, deadline) == 0 && body_len > 0) {
+    send_all(fd, body, body_len, deadline);
   }
-  pthread_mutex_unlock(&lock);
+  free(body);
+}
+
+/** Le fil d'une connexion : il sert la requête, ferme, et se décompte en dernier. */
+static void *serve(void *arg) {
+  int fd = (int)(intptr_t)arg;
+  respond(fd);
+  close(fd);
+  pthread_mutex_lock(&conns_lock);
+  conns--;
+  pthread_cond_broadcast(&conns_done);
+  pthread_mutex_unlock(&conns_lock);
+  return NULL;
 }
 
 static void *loop(void *arg) {
@@ -198,8 +231,25 @@ static void *loop(void *arg) {
     int one = 1;
     setsockopt(c, SOL_SOCKET, SO_NOSIGPIPE, &one, sizeof(one));
     fcntl(c, F_SETFL, fcntl(c, F_GETFL) | O_NONBLOCK);
-    respond(c);
-    close(c);
+    // Compté avant de créer le fil : l'arrêt, qui attend ce fil-ci (loop), attendra aussi celui-là.
+    pthread_mutex_lock(&conns_lock);
+    int room = conns < PGH_CONNS;
+    if (room) conns++;
+    pthread_mutex_unlock(&conns_lock);
+    if (!room) {
+      close(c); // déjà PGH_CONNS clients en cours
+      continue;
+    }
+    pthread_t t;
+    if (pthread_create(&t, NULL, serve, (void *)(intptr_t)c) != 0) {
+      close(c);
+      pthread_mutex_lock(&conns_lock);
+      conns--;
+      pthread_cond_broadcast(&conns_done);
+      pthread_mutex_unlock(&conns_lock);
+      continue;
+    }
+    pthread_detach(t); // personne ne l'attend par pthread_join : le compteur suffit
   }
   return NULL;
 }
@@ -242,11 +292,16 @@ static int bind_port(struct in_addr addr, int port) {
   return fd;
 }
 
-/** Sous ctl. Le fil voit l'arrêt en 200 ms au plus, même au milieu d'une requête. */
+/** Sous ctl. Les fils voient l'arrêt en 200 ms au plus, même au milieu d'une requête. */
 static void stop_locked(void) {
   if (!started) return;
   atomic_store(&running, 0);
-  pthread_join(thread, NULL);
+  pthread_join(thread, NULL); // plus d'accept, donc plus de nouveau fil de connexion
+  // On attend aussi les fils de connexion : un redémarrage remettrait `running` à 1 et les
+  // laisserait finir l'ancienne requête après l'arrêt.
+  pthread_mutex_lock(&conns_lock);
+  while (conns > 0) pthread_cond_wait(&conns_done, &conns_lock);
+  pthread_mutex_unlock(&conns_lock);
   close(listen_fd);
   listen_fd = -1;
   started = 0;

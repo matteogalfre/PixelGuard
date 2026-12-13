@@ -1,13 +1,27 @@
-import { Redirect, router } from 'expo-router';
+import { Redirect, router, useFocusEffect } from 'expo-router';
+import { useCallback, useState } from 'react';
 import { Pressable, Text, View } from 'react-native';
 
 import { t } from '../i18n';
 import { useApp } from '../state';
+import { savedTv, saveTv, tvAvailable, type TvDevice } from '../tv';
 import { Icon, C, Card, F, Header, MainButton, Screen, t as ty, tap } from '../ui/kit';
 
-// Tes PC : on choisit où part la prochaine sauvegarde, on en ajoute ou on en modifie un.
+// Les réglages : tes PC (où part la prochaine sauvegarde, en ajouter, en modifier) et la télé.
 export default function Pcs() {
   const app = useApp();
+  const [tv, setTv] = useState<TvDevice | null>(null);
+  // La télé retenue, relue au retour sur l'écran (elle a pu changer depuis la télécommande).
+  useFocusEffect(
+    useCallback(() => {
+      if (!tvAvailable) return;
+      let alive = true;
+      savedTv().then((d) => alive && setTv(d));
+      return () => {
+        alive = false;
+      };
+    }, []),
+  );
   if (app.ready && app.pcs.length === 0) return <Redirect href="/pc-edit?id=new" />;
 
   return (
@@ -67,6 +81,32 @@ export default function Pcs() {
         );
       })}
       <MainButton label={t.addPc} kind="ghost" icon="plus" onPress={() => router.push('/pc-edit?id=new')} />
+      {tvAvailable ? (
+        <>
+          <Text style={[ty.label, { marginTop: 8 }]}>{t.tools.tvSection}</Text>
+          <Card onPress={() => router.push('/phone-photos')} style={{ flexDirection: 'row', alignItems: 'center', gap: 14 }}>
+            <Icon name="television-play" size={24} color={C.accent} />
+            <View style={{ flex: 1, gap: 2 }}>
+              <Text style={ty.h3}>{t.tools.tvRow}</Text>
+              <Text style={ty.small} numberOfLines={2}>{tv ? t.tools.tvSaved(tv.name) : t.tools.tvRowSub}</Text>
+            </View>
+            <Icon name="chevron-right" size={22} color={C.muted} />
+          </Card>
+          {tv ? (
+            <Pressable
+              onPress={() => {
+                tap();
+                saveTv(null).then(() => setTv(null));
+              }}
+              accessibilityRole="button"
+              hitSlop={10}
+              style={{ alignSelf: 'flex-start', minHeight: 32, justifyContent: 'center' }}
+            >
+              <Text style={[ty.small, { color: C.accent, fontFamily: F.semi }]}>{t.tools.tvForget}</Text>
+            </Pressable>
+          ) : null}
+        </>
+      ) : null}
       <Card onPress={() => router.push('/about')} style={{ flexDirection: 'row', alignItems: 'center', gap: 14, marginTop: 8 }}>
         <Icon name="information-outline" size={22} color={C.accent} />
         <Text style={[ty.h3, { flex: 1 }]}>{t.aboutRow}</Text>

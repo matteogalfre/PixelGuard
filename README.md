@@ -49,10 +49,9 @@ Obtainium keeps the app up to date straight from this repository's releases. And
 - [x] Reads the whole hard drive back once a month and compares it with the PC, to spot a drive that starts damaging files
 - [x] Finds the same photo or video filed in two places on the PC, shows it big, and suggests which one to keep (the right month from the date taken, then the original name). The others go to a `_Doublons` folder, nothing is deleted
 - [x] Checks the copies on the PC against the fingerprint taken while sending, to spot a damaged or missing file early
-- [x] A month by month map: on the phone, on the PC, on the hard drive
 - [x] Brings photos back from the PC to the phone
 - [x] Browse the photos and videos on the PC month by month, whatever the sorting, and see them big on the phone
-- [x] Shows them on the TV for the whole family (DLNA, Android), and the photos on the phone too, month by month: the phone is the remote, with the next photo already in preview, a strip of the whole month, and a slideshow. Videos play to the end before the next one
+- [x] Shows them on the TV for the whole family (DLNA, Android), and the photos on the phone too, month by month: the phone is the remote, with the next photo already in preview, a strip of the whole month, and a slideshow. Videos play to the end before the next one; a video from the PC is first copied to the phone, with a progress bar, so it plays without stutter. The TV lives in the settings
 - [x] In English or French
 
 ## Set up the PC (once)

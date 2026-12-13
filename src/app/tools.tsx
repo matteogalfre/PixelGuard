@@ -34,7 +34,6 @@ export default function Tools() {
     { icon: 'harddisk', title: t.tools.disk, sub: disk.text, href: '/disk', color: disk.color },
     { icon: 'content-duplicate', title: t.tools.dups, sub: t.tools.dupsSub, href: '/duplicates' },
     { icon: 'shield-check-outline', title: t.tools.check, sub: t.tools.checkSub, href: '/check' },
-    { icon: 'calendar-month-outline', title: t.tools.months, sub: t.tools.monthsSub, href: '/months' },
     { icon: 'download-outline', title: t.tools.restore, sub: t.tools.restoreSub, href: '/restore' },
   ];
 

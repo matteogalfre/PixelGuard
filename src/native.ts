@@ -178,6 +178,27 @@ export function errorMessage(e: unknown): string {
       return t.err.tooBig;
     case 'CHANGED':
       return t.err.changed;
+    case 'NO_FILE':
+      return t.err.noFile;
+    case 'NO_ACCESS':
+    case 'NO_PERMISSION':
+      return t.err.noPermission;
+    case 'SAVE':
+      return t.err.save;
+    case 'PREVIEW':
+      return t.err.preview;
+    case 'NOT_FOUND':
+      return t.err.notFound;
+    case 'TV_OFF':
+      return t.err.tvOff;
+    case 'TV':
+      return t.err.tv(raw);
+    case 'UNSUPPORTED':
+      return t.err.unsupported;
+    case 'NO_NETWORK':
+      return t.wifiOnly;
+    case 'SOURCE':
+      return t.err.source;
     case 'NO_WIFI':
       return t.wifiOnly;
     case 'EXISTS':

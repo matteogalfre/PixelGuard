@@ -31,6 +31,8 @@ enum {
   PGS_PC_CHANGED = 11,    // le PC annonce un autre nom que celui appairé : rien n'a été envoyé
   PGS_BUSY = 12,          // le PC garde le « .part » ouvert (autre appareil, ou envoi coupé à l'instant)
   PGS_TOO_BIG = 13,       // plus que ce qu'accepte pgs_write_small
+  PGS_SOURCE = 14,        // lecture de l'original coupée (iCloud) : le « .part » est gardé pour reprendre
+  PGS_CHANGED = 15,       // l'original fait plus que la taille annoncée : rien n'est renommé
 };
 
 /** Chiffrement demandé à pgs_connect2. */

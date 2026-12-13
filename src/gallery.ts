@@ -23,6 +23,7 @@ export function forgetGallery(): void {
   version = '';
   albums = null;
   media.clear();
+  reading.clear();
 }
 
 export async function galleryAlbums(): Promise<Album[]> {
@@ -31,14 +32,29 @@ export async function galleryAlbums(): Promise<Album[]> {
   return albums;
 }
 
+// Lectures en cours, par sélection : deux demandes en même temps (au démarrage, l'accueil et les
+// chiffres) attendent la même lecture au lieu de relire deux fois toute la galerie.
+const reading = new Map<string, Promise<MediaItem[]>>();
+
 export async function galleryMedia(albumIds: string[]): Promise<MediaItem[]> {
   await check();
   const key = [...albumIds].sort().join('|');
-  let list = media.get(key);
-  if (!list) {
-    list = await Pg.listMedia(albumIds);
-    if (media.size >= 4) media.clear();
-    media.set(key, list);
+  const list = media.get(key);
+  if (list) return list;
+  let p = reading.get(key);
+  if (!p) {
+    const at = epoch;
+    p = Pg.listMedia(albumIds)
+      .then((l) => {
+        // Galerie oubliée pendant la lecture : on ne garde pas une liste peut-être périmée.
+        if (at === epoch) {
+          if (media.size >= 4) media.clear();
+          media.set(key, l);
+        }
+        return l;
+      })
+      .finally(() => reading.delete(key));
+    reading.set(key, p);
   }
-  return list;
+  return p;
 }

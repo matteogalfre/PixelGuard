@@ -1,13 +1,14 @@
 import { activateKeepAwakeAsync, deactivateKeepAwake } from 'expo-keep-awake';
-import { useEffect, useState } from 'react';
+import { useState } from 'react';
 import { Alert, Pressable, Text, View } from 'react-native';
 
 import { lang, t } from '../i18n';
 import { humanBytes } from '../logic';
 import { errorMessage } from '../native';
-import { findDuplicates, inBackground, isVideo, moveDuplicates, pcThumbnail, type DupGroup, type PcFile, type ToolProgress } from '../pcTools';
+import { findDuplicates, inBackground, moveDuplicates, type DupGroup, type PcFile, type ToolProgress } from '../pcTools';
 import { useApp } from '../state';
-import { C, Card, Header, Icon, MainButton, Screen, success, t as ty, tap, Thumb } from '../ui/kit';
+import { C, Card, Header, Icon, MainButton, Screen, success, t as ty, tap } from '../ui/kit';
+import { PcThumb } from '../ui/PcThumb';
 import { PcPreview } from '../ui/PcPreview';
 import { ToolProgressView } from '../ui/ToolProgress';
 
@@ -20,14 +21,6 @@ function awake(on: boolean) {
 }
 
 function GroupCard({ group, keep, onKeep, onSee }: { group: DupGroup; keep: string; onKeep: (path: string) => void; onSee: (f: PcFile) => void }) {
-  const [thumb, setThumb] = useState<string | null>(null);
-  useEffect(() => {
-    let alive = true;
-    pcThumbnail(group.files[0].path).then((u) => alive && setThumb(u)).catch(() => {});
-    return () => {
-      alive = false;
-    };
-  }, [group]);
   const name = group.files[0].name;
   return (
     <Card style={{ gap: 10 }}>
@@ -37,14 +30,8 @@ function GroupCard({ group, keep, onKeep, onSee }: { group: DupGroup; keep: stri
         accessibilityLabel={`${t.tools.dupsSee} ${name}`}
         style={{ flexDirection: 'row', alignItems: 'center', gap: 12 }}
       >
-        <View>
-          <Thumb uri={thumb ?? undefined} size={72} />
-          {isVideo(name) ? (
-            <View style={{ position: 'absolute', left: 4, bottom: 4 }}>
-              <Icon name="play-circle" size={20} color="#FFFFFF" />
-            </View>
-          ) : null}
-        </View>
+        {/* Par la file de PcThumb : 2 000 groupes ne lancent pas 2 000 lectures d'un coup. */}
+        <PcThumb file={group.files[0]} size={72} radius={12} />
         <View style={{ flex: 1, gap: 2 }}>
           <Text style={ty.h3} numberOfLines={1}>{name}</Text>
           <Text style={ty.small}>
@@ -131,12 +118,15 @@ export default function Duplicates() {
     setProgress({ done: 0, total: extra });
     await awake(true);
     try {
-      const r = await moveDuplicates({
-        pc: app.pc,
-        password: app.password,
-        choices: groups.map((g) => ({ group: g, keep: keep.get(keyOf(g)) ?? g.keep })),
-        onProgress: setProgress,
-      });
+      // Comme la recherche : service de premier plan, l'écran éteint ne coupe pas le déplacement.
+      const r = await inBackground(t.tools.dups, () =>
+        moveDuplicates({
+          pc: app.pc,
+          password: app.password,
+          choices: groups.map((g) => ({ group: g, keep: keep.get(keyOf(g)) ?? g.keep })),
+          onProgress: setProgress,
+        }),
+      );
       setMessage([t.tools.dupsDone(r.moved, size(r.bytes)), ...r.errors.slice(0, 5)].join('\n'));
       if (r.moved && !r.errors.length) success();
       setGroups(null);

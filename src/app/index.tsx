@@ -12,8 +12,9 @@ import { diskLine } from '../ui/diskLine';
 import { ago, lang, periodLabel, t } from '../i18n';
 import { folderFor, humanBytes, humanDuration, joinPath, typicalRate } from '../logic';
 import { errorCode, errorMessage, isDemo, Pg } from '../native';
+import { loadSnapshot, saveSnapshot, type Snapshot } from '../store';
 import { useApp } from '../state';
-import { tvAvailable } from '../tv';
+import { PhoneThumb } from '../ui/ItemThumb';
 import { Logo } from '../ui/Logo';
 import { Bar, C, Card, DoneCheck, Dot, F, Icon, IconButton, MainButton, Ring, Screen, Segmented, Sparkline, success, t as ty, tap, Thumb } from '../ui/kit';
 
@@ -28,6 +29,11 @@ function releaseAwake(tag: string) {
 
 const size = (n: number) => humanBytes(n, lang);
 const KEEP_AWAKE = 'pixelguard-run';
+
+// Chercher le PC sur tout le Wi-Fi (254 adresses) coûte : PC éteint, on ne le refait pas à
+// chaque retour sur l'accueil, au plus toutes les 3 minutes.
+const RELOCATE_EVERY = 3 * 60_000;
+const lastRelocate = new Map<string, number>();
 
 async function onWifi(): Promise<boolean> {
   if (isDemo) return true;
@@ -50,6 +56,11 @@ export default function Home() {
   const cmpRun = useRef(0);
   const configured = !!(pc.host && pc.share);
   const [diskReport, setDiskReport] = useState<DiskReport | null>(null);
+  // La dernière comparaison retenue : ses chiffres s'affichent dès l'ouverture, avant la nouvelle.
+  const [snapshot, setSnapshot] = useState<Snapshot | null>(null);
+  useEffect(() => {
+    loadSnapshot().then(setSnapshot).catch(() => {});
+  }, []);
 
   // Le PC répond-il ? Un simple essai de connexion au port SMB, à chaque retour sur l'écran.
   useFocusEffect(
@@ -62,6 +73,9 @@ export default function Home() {
           if (ok) return setOnline(true);
           // Pas de réponse : la box a peut-être donné une autre adresse au PC. On le retrouve
           // par son nom ; l'adresse enregistrée suit, et cet effet repart sur la nouvelle.
+          const last = lastRelocate.get(pc.id) ?? 0;
+          if (Date.now() - last < RELOCATE_EVERY) return setOnline(false);
+          lastRelocate.set(pc.id, Date.now());
           const moved = await relocate(pc).catch(() => null);
           if (!alive) return;
           if (moved) await app.savePc({ ...pc, host: moved }, app.password);
@@ -95,6 +109,9 @@ export default function Home() {
         if (run !== cmpRun.current) return;
         app.setPreview(r);
         setCmpState('idle');
+        const snap = { key: selectionKey, at: Date.now(), already: r.already, total: r.total, missing: r.missing.length, missingBytes: r.missingBytes };
+        setSnapshot(snap);
+        saveSnapshot(snap);
         app.refresh();
       } catch (e) {
         if (run !== cmpRun.current) return;
@@ -244,7 +261,7 @@ export default function Home() {
 
         {progress.live.map((f) => (
           <View key={f.id} style={{ flexDirection: 'row', alignItems: 'center', gap: 12 }}>
-            <Thumb uri={f.uri} size={52} />
+            <PhoneThumb uri={f.uri} video={!!f.video} size={52} />
             <View style={{ flex: 1, gap: 6 }}>
               <Text style={ty.mono} numberOfLines={1}>{f.name}</Text>
               <Bar value={f.size ? f.bytes / f.size : 0} height={4} />
@@ -282,6 +299,14 @@ export default function Home() {
         statusColor = C.ok;
       } else status = t.toSend(toSend.length, size(toSendBytes));
     }
+  } else if (snapshot && snapshot.key === selectionKey && snapshot.total > 0) {
+    // Pas encore comparé depuis l'ouverture : les chiffres de la dernière comparaison, datés,
+    // pendant que la nouvelle se fait.
+    ratio = snapshot.already / snapshot.total;
+    center = `${Math.floor(ratio * 100)} %`;
+    caption = t.snapshotAt(ago(snapshot.at));
+    status = online === false ? t.offlineStatus : snapshot.missing ? t.toSend(snapshot.missing, size(snapshot.missingBytes)) : t.allOnPc;
+    statusColor = online === false ? C.text : C.muted;
   } else if (stats && stats.saved > 0 && stats.total > 0) {
     ratio = stats.saved / stats.total;
     center = `${Math.floor(ratio * 100)} %`;
@@ -446,7 +471,7 @@ export default function Home() {
                   style={{ flexDirection: 'row', gap: 6, flexWrap: 'wrap' }}
                 >
                   {cmp.missing.slice(0, 7).map((m) => (
-                    <Thumb key={m.id} uri={m.uri} size={40} radius={10} style={excluded.has(m.id) ? { opacity: 0.25 } : undefined} />
+                    <PhoneThumb key={m.id} uri={m.uri} video={m.video} size={40} radius={10} style={excluded.has(m.id) ? { opacity: 0.25 } : undefined} />
                   ))}
                   {cmp.missing.length > 7 ? (
                     <View style={{ width: 40, height: 40, borderRadius: 10, backgroundColor: C.surfaceHi, alignItems: 'center', justifyContent: 'center' }}>
@@ -472,17 +497,6 @@ export default function Home() {
           <View style={{ flex: 1 }}>
             <Text style={ty.h3}>{t.freeRow}</Text>
             <Text style={ty.small}>{t.freeRowSub(size(stats.savedBytes))}</Text>
-          </View>
-          <Icon name="chevron-right" size={22} color={C.muted} />
-        </Card>
-      ) : null}
-
-      {tvAvailable ? (
-        <Card onPress={() => router.push('/phone-photos')} style={{ flexDirection: 'row', alignItems: 'center', gap: 14 }}>
-          <Icon name="television-play" size={24} color={C.accent} />
-          <View style={{ flex: 1, gap: 2 }}>
-            <Text style={ty.h3}>{t.tools.tvRow}</Text>
-            <Text style={ty.small} numberOfLines={2}>{t.tools.tvRowSub}</Text>
           </View>
           <Icon name="chevron-right" size={22} color={C.muted} />
         </Card>

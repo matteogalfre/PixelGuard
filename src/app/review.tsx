@@ -7,12 +7,15 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { lang, t } from '../i18n';
 import { humanBytes } from '../logic';
 import { useApp } from '../state';
-import { Icon, C, F, GRADIENT, Header, MainButton, t as ty, tap, Thumb } from '../ui/kit';
+import { Icon, C, F, GRADIENT, Header, MainButton, t as ty, tap } from '../ui/kit';
+import { PhoneThumb } from '../ui/ItemThumb';
+import { MediaPreview, type PreviewMedia } from '../ui/MediaPreview';
 
 const COLUMNS = 4;
 const GAP = 4;
 
-// Ce qui va partir, en grille : on touche une vignette pour la retirer de cet envoi.
+// Ce qui va partir, en grille : on touche une vignette pour la retirer de cet envoi, on appuie
+// longtemps dessus pour la voir en grand (une vidéo se lit).
 export default function Review() {
   const app = useApp();
   const insets = useSafeAreaInsets();
@@ -20,6 +23,7 @@ export default function Review() {
   const missing = useMemo(() => app.preview?.missing ?? [], [app.preview]);
   // On travaille sur une copie, appliquée en touchant « Valider ».
   const [excluded, setExcluded] = useState(() => new Set(app.excluded));
+  const [seen, setSeen] = useState<PreviewMedia | null>(null);
   const cell = (width - 40 - GAP * (COLUMNS - 1)) / COLUMNS;
 
   const kept = missing.filter((m) => !excluded.has(m.id));
@@ -80,15 +84,22 @@ export default function Review() {
           return (
             <Pressable
               onPress={() => toggle(item.id)}
+              onLongPress={() => {
+                tap();
+                setSeen({ uri: item.uri, name: item.name, size: item.size, video: item.video });
+              }}
+              delayLongPress={300}
               accessibilityRole="checkbox"
+              accessibilityHint={t.previewHint}
+              accessibilityActions={[{ name: 'longpress', label: t.previewAction }]}
+              onAccessibilityAction={(e) => {
+                if (e.nativeEvent.actionName === 'longpress') setSeen({ uri: item.uri, name: item.name, size: item.size, video: item.video });
+              }}
               accessibilityState={{ checked: on }}
               accessibilityLabel={item.name}
               style={{ width: cell, height: cell }}
             >
-              <Thumb uri={item.uri} size={cell} radius={8} style={{ opacity: on ? 1 : 0.3 }} />
-              {item.video ? (
-                <Icon name="play-circle" size={20} color="#fff" style={{ position: 'absolute', left: 5, bottom: 5 }} />
-              ) : null}
+              <PhoneThumb uri={item.uri} video={item.video} size={cell} radius={8} style={{ opacity: on ? 1 : 0.3 }} />
               <View style={{ position: 'absolute', top: 5, right: 5 }}>
                 {on ? (
                   <LinearGradient colors={GRADIENT} style={{ width: 22, height: 22, borderRadius: 11, alignItems: 'center', justifyContent: 'center' }}>
@@ -118,6 +129,7 @@ export default function Review() {
           }}
         />
       </View>
+      <MediaPreview media={seen} onClose={() => setSeen(null)} />
     </View>
   );
 }

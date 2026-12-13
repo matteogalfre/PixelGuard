@@ -264,3 +264,14 @@ test("PC qui change d'adresse : retrouvé par son nom, jamais deviné", () => {
   assert.equal(movedTo([...found, { ip: '192.168.1.50', name: 'DESKTOP-AB12' }], '192.168.1.20', 'DESKTOP-AB12'), null, 'deux PC du même nom');
   assert.equal(movedTo(found, '192.168.1.20', 'AUTRE'), null);
 });
+
+test('vidéo sur la télé : lancée dès qu\'il y a assez d\'avance, et une copie assez rapide', async () => {
+  const { readyToPlay } = await import('../src/logic.ts');
+  const MB = 2 ** 20;
+  assert.equal(readyToPlay(10 * MB, 10 * MB, 0), true, 'copie finie');
+  assert.equal(readyToPlay(10 * MB, 500 * MB, 50e6), false, 'pas assez d\'avance');
+  assert.equal(readyToPlay(30 * MB, 500 * MB, 50e6), true, 'avance et copie rapide');
+  assert.equal(readyToPlay(30 * MB, 500 * MB, 2e6), false, 'copie lente : on attend');
+  assert.equal(readyToPlay(450 * MB, 500 * MB, 2e6), true, 'lente mais presque finie');
+  assert.equal(readyToPlay(100 * MB, 3000 * MB, 0), false, 'débit pas encore connu');
+});

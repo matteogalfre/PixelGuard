@@ -539,3 +539,15 @@ export function groupPcFolders(folders: { rel: string; count: number }[]): Folde
   others.sort((a, b) => b.label.localeCompare(a.label, undefined, { numeric: true }));
   return [...[...months.values()].sort((a, b) => b.key - a.key), ...others];
 }
+
+/**
+ * Quand lancer la vidéo sur la télé pendant sa copie : assez d'avance (24 Mo, ou 5 % de la vidéo),
+ * et une copie assez rapide pour garder cette avance (15 Mo/s, ou la fin dans 90 s au plus). Une
+ * copie lente attend donc plus longtemps, au lieu de faire saccader la télé.
+ */
+export function readyToPlay(have: number, size: number, rate: number): boolean {
+  if (have >= size) return true;
+  const ahead = have >= Math.min(size, Math.max(24 * 2 ** 20, size * 0.05));
+  const fast = rate >= 15e6 || (rate > 0 && (size - have) / rate <= 90);
+  return ahead && fast;
+}

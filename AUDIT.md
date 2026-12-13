@@ -217,3 +217,88 @@ Chaque envoi calcule le MD5 de l'original pendant qu'il le lit (reprise comprise
 - **Lecture en flux pour la vérification** : relire la copie en parallèle de la lecture locale (aujourd'hui c'est l'une après l'autre).
 - **SMB multicanal** : smbj ne le gère pas.
 - **Compression SMB** : inutile, photos et vidéos sont déjà compressées.
+
+## Audit du 13/12 (0.9.0)
+
+Lecture du code JS, Android et iPhone, en excluant ce qu'AUDIT.md donne déjà pour réglé. Le code n'a été ni compilé ni lancé.
+
+Aucun constat ne fait supprimer une photo qui ne serait pas vraiment sur le PC : la relecture MD5 avant suppression tient sur les deux systèmes.
+
+✔ = corrigé dans la 0.9.0.
+
+### 1. À corriger en priorité (données, sauvegarde)
+
+| # | Où | Problème | Correction proposée |
+|---|---|---|---|
+| 1 ✔ | `src/app/free.tsx:37-66` | « Seulement ce qui est aussi sur le disque dur » est ignoré tant que le bilan du disque n'est pas lu (`hasDisk` vaut faux au départ), ou s'il échoue. Toucher « Vérifier et libérer » trop tôt peut supprimer des photos absentes du disque. | `hasDisk` en trois états, bouton bloqué tant que c'est inconnu, résultat périmé de `look()` ignoré. |
+| 2 ✔ | `src/store.ts:197-209` | Si la lecture de l'index des copies échoue (erreur d'E/S), il est remplacé par un index vide au prochain enregistrement : empreintes MD5, anneau et « Libérer » perdus. | Ne remplacer par un index vide que si le JSON est illisible ; sur une erreur de lecture, échouer sans écrire. |
+| 3 ✔ | `ios/PgNativeModule.swift:311` | iPhone : un nouvel essai qui échoue en UNREACHABLE, AUTH ou SMB efface la trace de reprise. Une vidéo de 3 Go coupée par le Wi-Fi repart de zéro. | Garder la trace pour tout échec sauf succès, EXISTS ou taille différente. |
+| 4 ✔ | `ios/PgSmb.c:660-668`, `797` | iPhone : un échec de lecture iCloud (« Optimiser le stockage ») efface un `.part` valide. Une grosse vidéo iCloud sur un réseau fragile peut ne jamais aboutir. | Traiter un échec de lecture de la source comme une coupure, avec son propre message. |
+| 5 ✔ | `ios/Gallery.swift:44-53` | iPhone : les photos masquées ne sont jamais sauvegardées, et rien ne le dit. | `includeHiddenAssets` (ou un réglage), ou au minimum les compter comme « non sauvegardées ». |
+| 6 ✔ | `android/…/PgNativeModule.kt:1081-1097` | Android : un BUSY (le PC tient encore le `.part`) efface la trace de reprise, et la vidéo repart de zéro. Déjà corrigé sur iPhone, pas sur Android. | `catch (e: SmbCore.Busy) { throw e }` sans `done = true`. |
+| 7 ✔ | `src/engine.ts:73-78`, `383`, `628` | Un seul drapeau « Arrêter » pour la comparaison, la sauvegarde et la vérification. Un Arrêter sur « Libérer » peut être effacé par la comparaison de l'accueil, ou couper celle-ci sans le dire. | Un jeton d'annulation par opération. |
+| 8 ✔ | `src/app/free.tsx:74-101` | On peut quitter l'écran « Libérer » en pleine vérification (retour Android). La demande de suppression s'ouvre ensuite par-dessus un autre écran. Relancer fait tourner deux vérifications. | Bloquer le retour pendant la vérification (`usePreventRemove`). |
+| 9 ✔ | `ios/Gallery.swift:97-100`, `PgSmb.c` | iPhone : une taille PhotoKit à 0 ou fausse fait envoyer tout le fichier pour rien, à chaque sauvegarde. Android refuse avant d'envoyer. | Refuser tout de suite quand la taille vaut 0, arrêter la boucle au-delà de la taille, rendre `CHANGED`. |
+| 10 ✔ | `src/engine.ts:352-359`, `387` | Le même fichier (même nom, même taille) dans deux albums est noté « sur le PC » avant d'avoir été envoyé : l'anneau et « Libérer » le comptent à tort. | N'ajouter que des fichiers réellement listés sur le PC. |
+| 11 ✔ | `android/…/SmbCore.java:465-470` | Pas de `flush` avant le renommage final : une coupure de courant du PC peut laisser une copie de la bonne taille mais vide. L'index la croit bonne (« Libérer » relit, donc pas de perte). | `flush()` avant `rename`. |
+
+### 2. Bugs gênants
+
+| # | Où | Problème | Correction proposée |
+|---|---|---|---|
+| 12 ✔ | `src/state.tsx:174-183` | Modifier un PC non actif le rend actif sans le dire : la prochaine sauvegarde part ailleurs. | Ne l'activer qu'à la création. |
+| 13 ✔ | `pair.tsx:187`, `pc-edit.tsx:149` | Rescanner le QR (nouveau mot de passe après avoir relancé le script) crée un PC en double, avec un index vide. | Reconnaître le PC (même nom ou même adresse et partage) et le mettre à jour. |
+| 14 ✔ | `src/engine.ts:753`, `pcTools.ts:30` | Le test de vitesse affiche « Arrêtée » après une visite de « Photos du PC » ou un Arrêter : le drapeau natif reste levé. | `resetCancel()` dans `speedTest`. |
+| 15 ✔ | `restore.tsx:148-165` | « Ramener » n'affiche que 300 fichiers, mais « Tout choisir » prend tout le dossier (2 000 fichiers possibles). | Liste virtualisée, ou « 300 sur N » affiché. |
+| 16 ✔ | `duplicates.tsx:24`, `restore.tsx:19`, `pcTools.ts:396` | Vignettes du PC sans limite de lectures simultanées ni de cache. 2 000 groupes de doublons donnent 2 000 lectures d'un coup et plus de 100 Mo en mémoire. | Passer par la file de `PcThumb`, avec un cache LRU. |
+| 17 ✔ | `pcTools.ts:187-200` | Fin de la recherche de doublons figée à 100 %, et Arrêter ne fait rien. | Avancement et arrêt dans la dernière boucle. |
+| 18 ✔ | `android/…/PgNativeModule.kt:397-423` | Android : rien ne garde l'appli active pendant la télé. Écran éteint, la télé peut s'arrêter en pleine vidéo. | Service de premier plan entre `tvStart` et `tvStop`. |
+| 19 ✔ | `TvServer.java:115-125`, `184` | Android : un en-tête `Range` bizarre envoyé par la télé fait planter l'appli (NumberFormatException non attrapée). | Attraper `Exception` dans le worker. |
+| 20 ✔ | `TvServer.java:87-94` | Une télé disparue en plein flux bloque un thread et le fichier ; `stop()` ne ferme pas les connexions en cours. | Fermer les sockets dans `stop()`, avec un délai d'envoi. |
+| 21 ✔ | `PgNativeModule.kt:1264` | `holdWifi` n'est pas compté : fermer la télé pendant une sauvegarde relâche le Wi-Fi de la sauvegarde. | Un compteur par propriétaire. |
+| 22 ✔ | `SmbCore.java:664-690` | La lecture depuis le PC attend chaque bloc avant de demander le suivant : copie vidéo pour la télé, restauration et aperçus plus lents que l'envoi. | Plusieurs lectures en vol, comme à l'envoi. |
+| 23 ✔ | `gallery.ts:34-44`, `state.tsx:117-167` | La galerie est relue deux fois en entier au démarrage ; des chiffres d'une ancienne sélection peuvent s'afficher. | Regrouper les lectures en cours, et ignorer les résultats périmés. |
+| 24 ✔ | `ios/PgNativeModule.swift:257` | iPhone : un rechargement du JS ne coupe pas les envois en cours (BUSY ensuite). | `cancelled.set(true)` dans `OnDestroy`. |
+| 25 ✔ | `ios/PgHttp.c:190-203` | iPhone : le serveur de préparation du PC ne traite qu'une requête à la fois (5 s d'attente avec Chrome). | Un fil par connexion, avec un plafond. |
+| 26 ✔ | `ios/Gallery.swift:267`, `314` | iPhone, à vérifier sur un appareil : les images d'une rafale risquent d'échouer à l'envoi et à la suppression (options PhotoKit absentes). | Passer `includeAllBurstAssets` aussi à la recherche par identifiant. |
+
+### 3. Petits points
+
+- ✔ Messages d'erreur natifs et erreurs de la télé en français dans l'interface anglaise (`native.ts:201`, `tv.ts:100`).
+- ✔ Bouton ✕ des aperçus lu « Retour » au lieu de « Fermer » par le lecteur d'écran.
+- ✔ Message de fin de « Libérer » toujours en vert, même quand rien n'est parti.
+- ✔ « Diffère » mélange les copies différentes, les copies introuvables et les erreurs réseau.
+- ✔ Recherche du PC sur 254 adresses à chaque retour sur l'accueil quand il est éteint.
+- ✔ « Oublier ce PC » laisse son index (plusieurs Mo).
+- ✔ Déplacement des doublons sans service de premier plan.
+- ✔ Choix du disque dur : l'heure du téléphone est comparée à celle du PC (`disk.tsx:161`).
+- ✔ Verrou multicast qui peut rester pris si le Wi-Fi vient de changer (`TvCast.kt:323`).
+- ✔ Copie vidéo pour la télé : marge de place de 500 Mo un peu juste.
+- iPhone :
+  - ✔ nom du PC non contrôlé dans la réponse NetBIOS ;
+  - sockets non liés au Wi-Fi (VPN) ;
+  - ✔ `Int64(size)` sans garde ;
+  - Live Photo ramenée en deux éléments ;
+  - `.part` de moins de 8 Mo orphelins sur le PC.
+- ✔ Vignettes vidéo encore lentes sur l'accueil pendant l'envoi et dans « Libérer » (`index.tsx:247`, `free.tsx:121`) : à passer aussi à `PhoneThumb`.
+- ✔ Corrigé : copie vidéo pour la télé relancée après reconnexion alors qu'on est passé à une autre vidéo.
+- ✔ Corrigé : vidéo recopiée en revenant dessus.
+- ✔ Corrigé : copies laissées dans le cache après un plantage.
+- ✔ Corrigé : vignette vide possible si l'écriture échoue.
+
+### 4. Améliorations proposées
+
+1. **Reconstruire l'index depuis le PC** : relire les dossiers et faire correspondre nom et taille, avec MD5 en option. Utile après un nouveau téléphone, un réappairage ou un index perdu.
+2. **Rappel de sauvegarde** : une notification quand on est sur le Wi-Fi de la maison, que le PC répond et que des photos attendent depuis X jours.
+3. **« Libérer » avec une grille de choix**, comme « Choisir » : retirer des photos, voir ce qui est sur le disque, aperçu par appui long.
+4. **Écran de santé** : âge de la dernière sauvegarde, de la dernière vérification et de la dernière copie sur disque, avec un bouton par action en retard.
+5. ✔ **Vidéo sur la télé sans attendre la fin de la copie** : servir la vidéo pendant qu'elle se copie, la télé attendant les morceaux pas encore arrivés.
+6. **Diaporama « Ce jour-là »** : sur la télé, les photos des années passées prises à la même date.
+7. **Ramener un mois entier** depuis « Photos du PC », en signalant ce qui est déjà sur le téléphone.
+8. **Accès à la télé sans PC configuré** : aujourd'hui, les réglages renvoient à l'ajout d'un PC tant qu'aucun n'est réglé.
+
+### 5. Vitesse (fait le 13/12)
+
+- ✔ **Empreintes calculées par le PC** : la tâche « PixelGuard disque dur » écrit `.pixelguard-empreintes.txt` (MD5, taille, chemin), 4 Go ou 10 minutes au plus par passage. « Libérer de la place » ne relit plus une copie dont l'empreinte du PC est égale à celle prise à l'envoi. Sinon, ou si la liste manque, la copie est relue comme avant. Il faut relancer le fichier PixelGuard-PC sur le PC pour que la tâche se mette à jour, et seuls les PC où l'option disque dur est activée ont la tâche.
+- ✔ **Vidéo sur la télé pendant la copie** : la télé démarre dès qu'il y a assez d'avance (24 Mo ou 5 %, et une copie rapide), et lit sur le PC ce qui n'est pas encore copié.
+- ✔ **Dernière comparaison affichée à l'ouverture** : le pourcentage et ce qu'il reste à envoyer, datés (« vu il y a 2 h, vérification… »), le temps que la nouvelle comparaison se fasse.

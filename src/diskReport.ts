@@ -136,6 +136,28 @@ export function diskRequest(r: { action: 'stop' } | { action: 'set'; letter: str
   return JSON.stringify({ ...r, at: new Date().toISOString() });
 }
 
+/** Les empreintes calculées par le PC (tâche PixelGuard) : « md5 <tab> taille <tab> chemin » par ligne. */
+export const HASH_LIST = '.pixelguard-empreintes.txt';
+
+export type PcHash = { md5: string; size: number };
+
+/**
+ * La liste des empreintes du PC, par chemin en minuscules. Une ligne mal formée est ignorée : le
+ * fichier sera alors relu par le Wi-Fi, comme sans liste.
+ */
+export function parseHashList(text: string): Map<string, PcHash> {
+  const out = new Map<string, PcHash>();
+  for (const raw of text.split(/\r?\n/)) {
+    const parts = raw.replace(/^\uFEFF/, '').split('\t');
+    if (parts.length !== 3) continue;
+    const [md5, size, path] = parts;
+    const n = Number(size);
+    if (!/^[0-9a-f]{32}$/i.test(md5) || !Number.isSafeInteger(n) || n < 0 || !path.trim()) continue;
+    out.set(path.trim().replace(/\\/g, '/').toLowerCase(), { md5: md5.toLowerCase(), size: n });
+  }
+  return out;
+}
+
 /** Les chemins de la liste « aussi sur le disque », en minuscules (Windows ne les distingue pas). */
 export function parseDiskList(text: string): Set<string> {
   return new Set(

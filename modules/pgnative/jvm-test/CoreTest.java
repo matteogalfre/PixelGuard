@@ -163,6 +163,25 @@ public class CoreTest {
         b -> { if (first[0] < 0) first[0] = b; }, () -> false, mdBig);
     System.out.println("md5 d'un envoi repris = md5 de tout l'original : " + SmbCore.hex(mdBig.digest()).equals(SmbCore.md5(new ByteArrayInputStream(big), () -> false)));
     System.out.println("repris à " + first[0] / 1048576 + " Mo, " + diff(Files.readAllBytes(Paths.get(shareDir, "Tel", "2026 Novembre", "VID_1.mp4")), big) + ", .part restant=" + Files.exists(bigPart));
+    // Lecture avec plusieurs blocs en vol : blocs remis dans l'ordre, dernier bloc court (20 Mo
+    // en blocs de 100 000), progression croissante, fichier vide.
+    {
+      java.io.ByteArrayOutputStream rdBack = new java.io.ByteArrayOutputStream();
+      long[] rdPrev = {0};
+      boolean[] rdUp = {true};
+      long rdT = System.nanoTime();
+      long rdN = SmbCore.download(share, bigPath, big.length, 100_000, rdBack,
+          b -> { if (b <= rdPrev[0]) rdUp[0] = false; rdPrev[0] = b; }, () -> false);
+      double rdSec = (System.nanoTime() - rdT) / 1e9;
+      System.out.printf("ramené en blocs de 100 000 : %d octets, identique=%s, progression croissante=%s (dernière %d), %.1f Mo/s%n",
+          rdN, Arrays.equals(rdBack.toByteArray(), big), rdUp[0], rdPrev[0], rdN / rdSec / 1e6);
+      System.out.println("md5 relu en blocs de 100 000 = md5 de l'original : "
+          + SmbCore.md5(new ByteArrayInputStream(big), () -> false).equals(SmbCore.md5Remote(share, bigPath, big.length, 100_000, () -> false)));
+      SmbCore.writeSmall(share, "Tel/vide.bin", new byte[0]);
+      long rdEmpty = SmbCore.download(share, "Tel/vide.bin", 0, proto.getMaxReadSize(), new java.io.ByteArrayOutputStream(), b -> {}, () -> false);
+      System.out.println("fichier vide : ramené=" + rdEmpty + " octets, md5 juste="
+          + SmbCore.md5(new ByteArrayInputStream(new byte[0]), () -> false).equals(SmbCore.md5Remote(share, "Tel/vide.bin", 0, proto.getMaxReadSize(), () -> false)));
+    }
     // Un .part écrit par un autre original (le téléphone ne le reconnaît pas) : on repart de zéro,
     // même si ses 64 derniers Ko ressemblent.
     byte[] other = big.clone(); other[(12 << 20) - 10] ^= 1;

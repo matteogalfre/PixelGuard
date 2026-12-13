@@ -49,6 +49,8 @@ public final class PgNativeModule: Module {
   private let resume = ResumeStore()
   /** Le petit serveur web : démarrer et arrêter passent un par un, dans l'ordre des appels. */
   private let prep = DispatchQueue(label: "pixelguard.prep", qos: .userInitiated)
+  /** Les aperçus, un par un : chacun vide le dossier `pg-preview`, il ne doit pas effacer l'autre. */
+  private let previews = DispatchQueue(label: "pixelguard.preview", qos: .userInitiated)
   /** Lu et écrit seulement sur le fil principal. */
   private var bgTask: UIBackgroundTaskIdentifier = .invalid
 
@@ -124,12 +126,12 @@ public final class PgNativeModule: Module {
     }
 
     AsyncFunction("upload") { (uri: String, remotePath: String, size: Double, transferId: String, sourceKey: String, promise: Promise) in
-      self.run(promise) { try self.upload(uri, remotePath, Int64(size), transferId, sourceKey) }
+      self.run(promise) { try self.upload(uri, remotePath, Self.bytes(size), transferId, sourceKey) }
     }
 
     // `expectedMd5` : le MD5 rendu par upload. Donné, on ne relit pas l'original du téléphone.
     AsyncFunction("verify") { (uri: String, remotePath: String, size: Double, expectedMd5: String?, promise: Promise) in
-      self.run(promise) { try self.verify(uri, remotePath, Int64(size), expectedMd5 ?? "") }
+      self.run(promise) { try self.verify(uri, remotePath, Self.bytes(size), expectedMd5 ?? "") }
     }
 
     // ---------- Fichiers déjà sur le PC
@@ -163,7 +165,7 @@ public final class PgNativeModule: Module {
 
     // Un fichier du PC en grand dans l'appli : la photo telle quelle, ou une image d'une vidéo.
     AsyncFunction("previewFile") { (path: String, size: Double, video: Bool, promise: Promise) in
-      self.run(promise) { try self.previewFile(path, size, video) }
+      self.run(promise, on: self.previews) { try self.previewFile(path, size, video) }
     }
 
     // Dépose un petit fichier (1 Mo au plus) sur le partage : une demande lue par une tâche du PC.
@@ -222,7 +224,11 @@ public final class PgNativeModule: Module {
 
     AsyncFunction("loadText") { (name: String, promise: Promise) in
       self.run(promise) { () -> Any? in
-        guard let data = try? Data(contentsOf: Store.file(name)) else { return nil }
+        // Absent : null. Présent mais illisible : une erreur, pour que l'appli ne le prenne pas
+        // pour vide et ne l'écrase pas (l'index des copies surtout).
+        let url = Store.file(name)
+        guard FileManager.default.fileExists(atPath: url.path) else { return nil }
+        let data = try Data(contentsOf: url)
         return String(decoding: data, as: UTF8.self)
       }
     }
@@ -255,6 +261,10 @@ public final class PgNativeModule: Module {
     }
 
     OnDestroy {
+      // Rechargement du JS : l'ancien module arrête ses envois (un « .part » de vidéo reste repris).
+      // Sinon il tiendrait le fichier ouvert sur le PC, et le nouveau recevrait BUSY. Les
+      // connexions en cours sont fermées à leur retour au pool (closeAll change la génération).
+      self.cancelled.set(true)
       self.prep.async { pgh_stop() }
       self.endBackground()
       self.smb.closeAll()
@@ -280,6 +290,10 @@ public final class PgNativeModule: Module {
 
   private func upload(_ uri: String, _ remotePath: String, _ size: Int64, _ transferId: String, _ sourceKey: String) throws -> [String: Any] {
     if cancelled.get() { throw PgError("CANCELLED", "Arrêté") }
+    // Taille inconnue (PhotoKit ne l'a pas donnée) : on n'envoie pas tout pour rien. Comme Android.
+    if size <= 0 {
+      throw PgError("CHANGED", "Taille de ce fichier inconnue sur l'iPhone : il n'est pas envoyé")
+    }
     let reader = try gallery.reader(for: uri)
     // Une lecture qui attend PhotoKit rend la main dès Arrêter.
     reader.isCancelled = { [cancelled] in cancelled.get() }
@@ -304,11 +318,12 @@ public final class PgNativeModule: Module {
       // Le MD5 de l'original tel qu'envoyé : « Libérer de la place » n'aura pas à le relire.
       return ["bytes": Double(sent), "md5": md5]
     } catch let e as PgError {
-      // Arrêt ou coupure : on garde la trace du « .part » pour reprendre.
-      // BUSY : le PC tient encore le « .part » ouvert. S'il était à nous (envoi coupé à l'instant),
-      // la trace reste pour reprendre ; sinon il est à un autre appareil, on ne le revendique pas.
-      // Tout autre échec : on l'oublie.
-      let keepTrace = e.code == "CANCELLED" || e.code == "CONNECTION" || (e.code == "BUSY" && mayResume)
+      // On n'oublie la trace du « .part » que si l'échec prouve qu'il ne servira plus : nom déjà
+      // pris, original changé, copie incomplète. Une coupure, un PC injoignable au nouvel essai,
+      // une lecture iCloud ratée… : le « .part » reste bon, la prochaine sauvegarde reprend.
+      // BUSY : le PC tient encore le « .part » ouvert ; on ne le garde que s'il était à nous.
+      let useless: Set<String> = ["EXISTS", "CHANGED", "TRANSFER", "TOO_BIG", "NO_FILE"]
+      let keepTrace = e.code == "BUSY" ? mayResume : !useless.contains(e.code)
       if tracked && !keepTrace { resume.forget(key) }
       throw e
     }
@@ -369,7 +384,8 @@ public final class PgNativeModule: Module {
   /**
    * Un fichier du PC en grand dans l'appli : copié dans le cache `pg-preview`, vidé avant chaque
    * aperçu pour n'en garder qu'un. Une photo garde son extension (HEIC, JPG, PNG...). Une vidéo
-   * donne une image JPEG tirée vers 1 s, puis la vidéo est effacée.
+   * donne une image JPEG tirée vers 1 s, puis la vidéo est effacée. Tourne sur la file `previews`,
+   * un aperçu à la fois : sinon le suivant viderait le dossier sous les pieds de celui en cours.
    */
   private func previewFile(_ path: String, _ size: Double, _ video: Bool) throws -> [String: Any] {
     if size > Double(300 << 20) { throw PgError("TOO_BIG", "Trop lourd pour un aperçu") }
@@ -379,13 +395,15 @@ public final class PgNativeModule: Module {
     try? fm.removeItem(at: dir)
     try fm.createDirectory(at: dir, withIntermediateDirectories: true)
     // Un nom neuf à chaque aperçu : l'affichage ne ressert pas l'image précédente de son cache.
-    let stamp = Int64(Date().timeIntervalSince1970 * 1000)
+    // Un UUID plutôt que l'heure : deux aperçus dans la même milliseconde ne partagent pas un nom.
+    let id = UUID().uuidString
     let ext = Self.previewExtension(path)
-    let file = dir.appendingPathComponent("apercu-\(stamp)\(ext.isEmpty ? "" : ".\(ext)")")
+    let file = dir.appendingPathComponent("apercu-\(id)\(ext.isEmpty ? "" : ".\(ext)")")
     try smb.fetch(path, to: file, Self.bytes(size), cancelled: cancelled)
     if !video { return ["uri": file.absoluteString] }
     defer { try? fm.removeItem(at: file) }
-    let frame = dir.appendingPathComponent("apercu-\(stamp).jpg")
+    // Un autre nom que la vidéo, même si elle finit en « .jpg » : l'effacer n'efface pas l'image.
+    let frame = dir.appendingPathComponent("apercu-\(id)-image.jpg")
     try Self.videoFrame(file, to: frame)
     return ["uri": frame.absoluteString]
   }
@@ -432,7 +450,8 @@ public final class PgNativeModule: Module {
 
   private func speedTest(_ dir: String, _ megabytes: Int) throws -> [String: Any] {
     try smb.mkdirs(dir)
-    let bytes = Int64(megabytes) << 20
+    // Borné : un nombre farfelu du JS ne déborde pas en taille négative (4 Go au plus).
+    let bytes = Int64(max(0, min(megabytes, 4096))) << 20
     let target = dir.isEmpty ? ".pixelguard-vitesse" : "\(dir)/.pixelguard-vitesse"
     let box = TransferBox(source: NoiseSource(total: bytes), cancelled: { [cancelled] in cancelled.get() }) { [weak self] done in
       self?.sendEvent("onProgress", ["id": "speed", "bytes": Double(done)])
@@ -447,7 +466,9 @@ public final class PgNativeModule: Module {
       "dialect": String(cString: pgs_dialect_name(info.dialect)),
       "signed": info.sign != 0,
       "encrypted": info.seal != 0,
-      "signingCrypto": "ARMv8", // AES matériel du processeur, dans libsmb2
+      // Le contrat (index.ts) annonce « système » ou « Java » : ici, l'AES matériel du processeur,
+      // employé par libsmb2.
+      "signingCrypto": "système",
       "maxWrite": Int(info.max_write),
     ]
   }

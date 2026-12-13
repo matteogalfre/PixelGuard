@@ -6,7 +6,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { t } from '../i18n';
 import { errorMessage, Pg } from '../native';
-import { prepareItem, type Prepared, type ShowItem } from '../show';
+import { bufferForTv, prepareItem, type Prepared, type ShowItem } from '../show';
 import { useApp } from '../state';
 import {
   discover,
@@ -22,7 +22,7 @@ import {
   TvError,
   type TvDevice,
 } from '../tv';
-import { C, Icon, MainButton, Segmented, t as ty, tap } from './kit';
+import { Bar, C, Icon, MainButton, Segmented, t as ty, tap } from './kit';
 import { ItemThumb } from './ItemThumb';
 
 type Phase = 'off' | 'searching' | 'none' | 'pick' | 'on';
@@ -52,10 +52,23 @@ export function TvRemote({ items, start, startOnTv, title, onClose }: { items: S
   const [slideshow, setSlideshow] = useState(false);
   const [delay, setDelay] = useState(8);
   const [videoPaused, setVideoPaused] = useState(false);
+  // Copie d'une vidéo du PC avant de l'envoyer à la télé : de 0 à 1, null hors copie.
+  const [loading, setLoading] = useState<number | null>(null);
   const preps = useRef(new Map<number, Promise<Prepared>>());
   const queue = useRef<Promise<unknown>>(Promise.resolve());
   const strip = useRef<FlatList<ShowItem>>(null);
   const mounted = useRef(true);
+  const swipe = useRef<{ x: number; y: number } | null>(null);
+  // Tant qu'une télé est branchée : Wi-Fi tenu et service de premier plan (Android), pour que la
+  // télé continue d'être servie écran éteint ou appli en arrière-plan. Pris une fois, rendu une fois.
+  const holding = useRef(false);
+  const hold = (on: boolean, name = '') => {
+    if (on === holding.current) return;
+    holding.current = on;
+    Pg.holdWifi(on);
+    if (on) Pg.startTransferService(t.tools.tvNotifTitle, t.tools.tvOn(name), t.tools.tvStop);
+    else Pg.stopTransferService(t.tools.tvNotifTitle, '');
+  };
   // Android prépare chaque photo à l'avance ; ailleurs (iPhone), une seule à la fois.
   const ahead = !!Pg.tvPrepare;
   // Une photo du téléphone, sans télé : rien à préparer, on montre l'originale.
@@ -95,10 +108,19 @@ export function TvRemote({ items, start, startOnTv, title, onClose }: { items: S
     let alive = true;
     setError('');
     setReady(-1);
+    setLoading(null);
     const f = items[index];
     const video = f.video;
+    // Une vidéo du PC pour la télé : copiée en entier sur le téléphone d'abord, sinon elle saccade.
+    const buffering = !!(device && base && f.pc && video && Pg.tvBufferVideo);
     (async () => {
-      const p: Prepared = direct(f) ? { uri: f.video ? null : (f.phone ?? null), token: null, mime: '', size: f.size } : await prepare(index);
+      let p: Prepared;
+      if (direct(f)) p = { uri: f.video ? null : (f.phone ?? null), token: null, mime: '', size: f.size };
+      else if (buffering) {
+        setLoading(0);
+        p = await bufferForTv(app.pc, app.password, f, (r) => alive && setLoading(r), () => alive);
+        if (alive) setLoading(null);
+      } else p = await prepare(index);
       if (!alive) return;
       if (device && base && p.token) {
         // L'extension aide certaines télés à reconnaître le type (photo toujours en JPEG).
@@ -119,12 +141,15 @@ export function TvRemote({ items, start, startOnTv, title, onClose }: { items: S
       }
     })().catch((e) => {
       if (!alive) return;
+      setLoading(null);
       setError(tvMessage(e));
       setSlideshow(false);
     });
     if (items.length > 1) strip.current?.scrollToIndex({ index, viewPosition: 0.5, animated: true });
     return () => {
       alive = false;
+      // Passé à autre chose : la copie de cette vidéo s'arrête (même si la télé la lisait déjà).
+      if (buffering) Pg.tvCancel?.();
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [index, device, base, items, prepare, ahead]);
@@ -171,8 +196,8 @@ export function TvRemote({ items, start, startOnTv, title, onClose }: { items: S
     const srv = await startServer(d.host);
     if (!srv.ip) throw new Error(t.tools.tvNone);
     await saveTv(d);
-    Pg.holdWifi(true);
     if (!mounted.current) return;
+    hold(true, d.name);
     setBase(`http://${srv.ip}:${srv.port}/m/`);
     setDevice(d);
     setPhase('on');
@@ -206,10 +231,13 @@ export function TvRemote({ items, start, startOnTv, title, onClose }: { items: S
     mounted.current = true;
     activateKeepAwakeAsync('pixelguard-tv').catch(() => {});
     if (startOnTv && tvAvailable) findTv(false);
+    // « Arrêter » dans la notification : la télé s'arrête, on reste sur le téléphone.
+    const sub = Pg.addListener('onStopRequested', () => leaveRef.current());
     return () => {
       mounted.current = false;
+      sub.remove();
       Promise.resolve(deactivateKeepAwake('pixelguard-tv')).catch(() => {});
-      Pg.holdWifi(false);
+      hold(false);
       Pg.tvStop?.().catch(() => {});
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -222,9 +250,12 @@ export function TvRemote({ items, start, startOnTv, title, onClose }: { items: S
     setDevice(null);
     setBase('');
     setPhase('off');
-    Pg.holdWifi(false);
+    hold(false);
     if (d) queue.current = queue.current.then(() => tvStopShow(d).catch(() => {}));
   };
+
+  const leaveRef = useRef(leaveTv);
+  leaveRef.current = leaveTv;
 
   const close = () => {
     if (device) {
@@ -258,7 +289,7 @@ export function TvRemote({ items, start, startOnTv, title, onClose }: { items: S
       <View style={{ flex: 1, backgroundColor: C.bg, paddingTop: insets.top + 8, paddingBottom: insets.bottom + 12, gap: 12 }}>
         {/* En-tête : fermer, où on en est, et la télé */}
         <View style={{ flexDirection: 'row', alignItems: 'center', paddingHorizontal: 16, gap: 12 }}>
-          <Pressable onPress={close} accessibilityRole="button" accessibilityLabel={t.back} hitSlop={14}>
+          <Pressable onPress={close} accessibilityRole="button" accessibilityLabel={t.close} hitSlop={14}>
             <Icon name="close" size={28} color={C.text} />
           </Pressable>
           <View style={{ flex: 1 }}>
@@ -281,8 +312,22 @@ export function TvRemote({ items, start, startOnTv, title, onClose }: { items: S
           ) : null}
         </View>
 
-        {/* La photo affichée (sur la télé, ou ici). Toucher à gauche ou à droite : précédente, suivante. */}
-        <View style={{ flex: 1, marginHorizontal: 12 }}>
+        {/* La photo affichée (sur la télé, ou ici). Glisser du doigt : précédente, suivante. Un simple
+            toucher ne change plus de photo : une photo montrée à la télé reste tant qu'on ne bouge pas. */}
+        <View
+          style={{ flex: 1, marginHorizontal: 12 }}
+          onTouchStart={(e) => {
+            swipe.current = { x: e.nativeEvent.pageX, y: e.nativeEvent.pageY };
+          }}
+          onTouchEnd={(e) => {
+            const from = swipe.current;
+            swipe.current = null;
+            if (!from) return;
+            const dx = e.nativeEvent.pageX - from.x;
+            const dy = e.nativeEvent.pageY - from.y;
+            if (Math.abs(dx) > 60 && Math.abs(dx) > Math.abs(dy) * 1.5) go(dx < 0 ? index + 1 : index - 1);
+          }}
+        >
           {look(index) ? (
             <Image source={{ uri: look(index) }} style={{ width: '100%', height: '100%' }} contentFit="contain" transition={120} />
           ) : (
@@ -293,22 +338,26 @@ export function TvRemote({ items, start, startOnTv, title, onClose }: { items: S
           {busy ? (
             <View style={{ position: 'absolute', top: 10, right: 10, flexDirection: 'row', alignItems: 'center', gap: 6, backgroundColor: 'rgba(0,0,0,0.55)', borderRadius: 12, paddingHorizontal: 10, paddingVertical: 5 }}>
               <ActivityIndicator size="small" color="#FFFFFF" />
-              <Text style={[ty.small, { color: '#FFFFFF' }]}>{t.tools.tvPreparing}</Text>
+              <Text style={[ty.small, { color: '#FFFFFF' }]}>
+                {loading != null ? t.tools.tvLoadingVideo(Math.floor(loading * 100)) : t.tools.tvPreparing}
+              </Text>
             </View>
           ) : phase === 'on' ? (
             <View style={{ position: 'absolute', top: 10, right: 10, backgroundColor: 'rgba(0,0,0,0.55)', borderRadius: 12, paddingHorizontal: 10, paddingVertical: 5 }}>
               <Text style={[ty.small, { color: '#FFFFFF' }]}>{t.tools.tvNow}</Text>
             </View>
           ) : null}
-          <View style={{ position: 'absolute', left: 0, right: 0, top: 0, bottom: 0, flexDirection: 'row' }}>
-            <Pressable style={{ flex: 1 }} onPress={() => go(index - 1)} accessibilityRole="button" accessibilityLabel={t.tools.tvPrev} />
-            <View style={{ flex: 1 }} />
-            <Pressable style={{ flex: 1 }} onPress={() => go(index + 1)} accessibilityRole="button" accessibilityLabel={t.tools.tvNextBtn} />
-          </View>
         </View>
 
         <View style={{ paddingHorizontal: 16, gap: 10 }}>
-          {video && phase === 'on' ? <Text style={[ty.small, { textAlign: 'center' }]}>{t.tools.tvVideo}</Text> : null}
+          {loading != null ? (
+            <View style={{ gap: 6 }} accessible accessibilityLabel={t.tools.tvLoadingVideo(Math.floor(loading * 100))}>
+              <Bar value={loading} height={6} />
+              <Text style={[ty.small, { textAlign: 'center' }]}>{t.tools.tvLoadingHint}</Text>
+            </View>
+          ) : video && phase === 'on' ? (
+            <Text style={[ty.small, { textAlign: 'center' }]}>{t.tools.tvVideo}</Text>
+          ) : null}
           {error ? <Text style={[ty.small, { color: C.danger, textAlign: 'center' }]}>{error}</Text> : null}
           {note ? <Text style={[ty.small, { color: C.muted, textAlign: 'center' }]}>{note}</Text> : null}
 
@@ -351,28 +400,31 @@ export function TvRemote({ items, start, startOnTv, title, onClose }: { items: S
             )}
           />
 
-          {/* Précédente, diaporama, suivante */}
-          <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 28 }}>
+          {/* Précédente et suivante. Rien ne change tout seul : seul le diaporama, lancé exprès, avance. */}
+          <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 48 }}>
             <Pressable onPress={() => go(index - 1)} disabled={index === 0} accessibilityRole="button" accessibilityLabel={t.tools.tvPrev} hitSlop={12}>
               <Icon name="skip-previous" size={40} color={index === 0 ? C.faint : C.text} />
             </Pressable>
-            <Pressable
-              onPress={() => {
-                tap();
-                setNote('');
-                setSlideshow(!slideshow);
-              }}
-              accessibilityRole="button"
-              accessibilityLabel={slideshow ? t.tools.tvPause : t.tools.tvSlideshow}
-              style={{ width: 68, height: 68, borderRadius: 34, backgroundColor: C.accent2, alignItems: 'center', justifyContent: 'center' }}
-            >
-              <Icon name={slideshow ? 'pause' : 'play'} size={36} color="#FFFFFF" />
-            </Pressable>
-            <Pressable onPress={() => go(index + 1)} accessibilityRole="button" accessibilityLabel={t.tools.tvNextBtn} hitSlop={12}>
-              <Icon name="skip-next" size={40} color={C.text} />
+            <Pressable onPress={() => go(index + 1)} disabled={next < 0} accessibilityRole="button" accessibilityLabel={t.tools.tvNextBtn} hitSlop={12}>
+              <Icon name="skip-next" size={40} color={next < 0 ? C.faint : C.text} />
             </Pressable>
           </View>
-          <Segmented options={DELAYS.map((d) => ({ value: d, label: t.tools.tvEvery(d) }))} value={delay} onChange={setDelay} />
+          <MainButton
+            kind="ghost"
+            icon={slideshow ? 'stop' : 'play-box-multiple-outline'}
+            label={slideshow ? t.tools.tvSlideshowStop : t.tools.tvSlideshowStart}
+            onPress={() => {
+              tap();
+              setNote('');
+              setSlideshow(!slideshow);
+            }}
+          />
+          {slideshow ? (
+            <>
+              <Text style={[ty.small, { textAlign: 'center' }]}>{t.tools.tvSlideshowOn(delay)}</Text>
+              <Segmented options={DELAYS.map((d) => ({ value: d, label: t.tools.tvEvery(d) }))} value={delay} onChange={setDelay} />
+            </>
+          ) : null}
           {video && phase === 'on' ? (
             <MainButton kind="ghost" icon={videoPaused ? 'play' : 'pause'} label={videoPaused ? t.tools.tvPlay : t.tools.tvPause} onPress={toggleVideo} />
           ) : null}

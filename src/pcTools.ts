@@ -1,26 +1,24 @@
 // Les outils qui regardent ce qui est déjà sur le PC : doublons, vérification des copies, bilan
-// du disque dur externe, carte des mois, et photos ramenées sur le téléphone.
+// du disque dur externe, et photos ramenées sur le téléphone.
 
 import { connect } from './engine';
-import { DISK_LIST, DISK_REPORT, DISK_REQUEST, diskRequest, parseDiskList, parseDiskReport, type DiskReport } from './diskReport';
-import { fromBase64, takenFromHead, thumbnailFromHead, toBase64, utf8, utf8Encode } from './exif';
-import { forgetGallery, galleryMedia } from './gallery';
+import { DISK_LIST, HASH_LIST, parseHashList, type PcHash, DISK_REPORT, DISK_REQUEST, diskRequest, parseDiskList, parseDiskReport, type DiskReport } from './diskReport';
+import { fromBase64, rotationFromHead, takenFromHead, thumbnailFromHead, toBase64, utf8, utf8Encode } from './exif';
+import { forgetGallery } from './gallery';
 import {
   folderFor,
+  readyToPlay,
   groupPcFolders,
   isMediaName,
   joinPath,
-  keepKind,
   monthOfFolder,
   quarantinePath,
   recommendKeep,
   retryOnce,
   sortShots,
   yearMonthFromName,
-  yearMonthOf,
   type DupReason,
   type FolderGroup,
-  type Kinds,
   type Lang,
   type Sorting,
 } from './logic';
@@ -187,8 +185,11 @@ export async function findDuplicates(opts: {
   }
   const lang = pc.lang ?? opts.lang;
   const out: DupGroup[] = [];
-  for (const [key, list] of groups) {
-    if (list.length < 2) continue;
+  const found = [...groups].filter(([, list]) => list.length > 1);
+  let dated = 0;
+  // La date de chaque groupe (128 Ko lus) : quatre à la fois, avec l'avancement et Arrêter, au
+  // lieu d'un écran figé à 100 % sur des milliers de groupes.
+  await pool(found, 4, async ([key, list]) => {
     // Les copies sont identiques : un seul début de fichier suffit pour la date.
     const head = await readHead(list[0].path).catch(() => null);
     const taken = (head && takenFromHead(head)) || 0;
@@ -200,8 +201,10 @@ export async function findDuplicates(opts: {
     }
     const { keep, reason } = recommendKeep(list, expected);
     out.push({ md5: key.split('|')[0], size: list[0].size, files: list, keep, reason, taken });
-  }
-  return out.sort((a, b) => b.size - a.size);
+    opts.onProgress({ phase: 'hash', done: total, total, detail: t.tools.dupsDating(++dated, found.length) });
+  });
+  if (stopRequested) throw cancelled();
+  return out.sort((a, b) => b.size - a.size || a.files[0].path.localeCompare(b.files[0].path));
 }
 
 /**
@@ -326,15 +329,34 @@ export async function readDiskReport(pc: PcSettings, password: string, fresh = f
  */
 export async function readDiskList(pc: PcSettings, password: string): Promise<Set<string> | null> {
   await connect(pc, password);
+  const text = await readRemoteText(DISK_LIST);
+  return text == null ? null : parseDiskList(text);
+}
+
+/** Un fichier texte de la racine du partage, lu par morceaux de 1 Mo (64 Mo au plus), ou null. */
+async function readRemoteText(name: string): Promise<string | null> {
   const parts: Uint8Array[] = [];
   for (let offset = 0; offset < 64 * 2 ** 20; offset += 2 ** 20) {
-    const b64 = await readRemote(DISK_LIST, offset, 2 ** 20);
-    if (b64 == null) return offset ? parseDiskList(utf8(concat(parts))) : null;
+    const b64 = await readRemote(name, offset, 2 ** 20);
+    if (b64 == null) {
+      if (!offset) return null;
+      break;
+    }
     const chunk = fromBase64(b64);
     parts.push(chunk);
     if (chunk.length < 2 ** 20) break;
   }
-  return parseDiskList(utf8(concat(parts)));
+  return utf8(concat(parts));
+}
+
+/**
+ * Les empreintes que la tâche du PC a calculées (chemin en minuscules → MD5 et taille), ou null
+ * sans tâche ni liste. « Libérer de la place » s'en sert pour ne pas relire chaque copie.
+ */
+export async function readHashList(pc: PcSettings, password: string): Promise<Map<string, PcHash> | null> {
+  await connect(pc, password);
+  const text = await readRemoteText(HASH_LIST);
+  return text == null ? null : parseHashList(text);
 }
 
 function concat(parts: Uint8Array[]): Uint8Array {
@@ -374,63 +396,6 @@ export function sentSince(report: DiskReport, runs: { at: number; uploaded: numb
   return runs.filter((r) => r.at > since).reduce((n, r) => n + r.uploaded, 0);
 }
 
-// ---------------------------------------------------------------- carte des mois
-
-export type MonthRow = {
-  /** 202611 */
-  key: number;
-  phone: number;
-  /** Sur le téléphone et déjà sur le PC (d'après les sauvegardes passées). */
-  saved: number;
-  /** Fichiers dans le dossier du mois sur le PC et sur le disque (bilan du disque), null si inconnu. */
-  pc: number | null;
-  disk: number | null;
-};
-
-/** Fichiers par mois sous `root`, d'après les comptes par dossier du bilan. */
-function countByMonth(folders: Record<string, number>, root: string): Map<number, number> {
-  const out = new Map<number, number>();
-  const prefix = root ? root.toLowerCase() + '/' : '';
-  for (const [dir, n] of Object.entries(folders)) {
-    const rel = dir.replace(/\\/g, '/');
-    if (prefix && !rel.toLowerCase().startsWith(prefix)) continue;
-    const k = monthOfFolder(rel.slice(prefix.length));
-    if (k) out.set(k, (out.get(k) ?? 0) + n);
-  }
-  return out;
-}
-
-export async function monthsMap(opts: {
-  pc: PcSettings;
-  albumIds: string[];
-  kinds: Kinds;
-  report: DiskReport | null;
-}): Promise<MonthRow[]> {
-  const [all, index] = await Promise.all([galleryMedia(opts.albumIds), loadIndex(opts.pc.id)]);
-  const rows = new Map<number, MonthRow>();
-  const row = (k: number) => {
-    let r = rows.get(k);
-    if (!r) {
-      r = { key: k, phone: 0, saved: 0, pc: opts.report ? 0 : null, disk: opts.report ? 0 : null };
-      rows.set(k, r);
-    }
-    return r;
-  };
-  for (const m of all) {
-    if (!keepKind(m, opts.kinds)) continue;
-    const [y, mo] = yearMonthOf(m);
-    const r = row(y * 100 + mo);
-    r.phone++;
-    const k = index[m.id];
-    if (k && k.size === m.size) r.saved++;
-  }
-  if (opts.report) {
-    for (const [k, n] of countByMonth(opts.report.pcFolders, opts.pc.folder)) row(k).pc = n;
-    for (const [k, n] of countByMonth(opts.report.diskFolders, opts.pc.folder)) row(k).disk = n;
-  }
-  return [...rows.values()].sort((a, b) => b.key - a.key);
-}
-
 // ---------------------------------------------------------------- ramener sur le téléphone
 
 export type PcDir = { dirs: string[]; files: PcFile[] };
@@ -450,19 +415,25 @@ export async function listPcDir(pc: PcSettings, password: string, dir: string): 
   return { dirs, files };
 }
 
-const thumbs = new Map<string, string | null>();
+/** Une vignette prête à montrer, et le quart de tour qui la remet droite. */
+export type PcThumbnail = { uri: string; rotate: number };
+
+const thumbs = new Map<string, PcThumbnail | null>();
 
 /** La vignette rangée dans l'EXIF d'une photo du PC, en data URI (64 Ko lus), ou null. */
-export async function pcThumbnail(path: string): Promise<string | null> {
+export async function pcThumbnail(path: string): Promise<PcThumbnail | null> {
   if (thumbs.has(path)) return thumbs.get(path) ?? null;
-  let uri: string | null = null;
+  let out: PcThumbnail | null = null;
   if (/\.(jpe?g)$/i.test(path)) {
-    const head = await readHead(path, 64 * 1024).catch(() => null);
+    // Une lecture ratée (coupure d'un instant) n'est pas retenue : on réessaiera.
+    const head = await readHead(path, 64 * 1024);
     const thumb = head ? thumbnailFromHead(head) : null;
-    uri = thumb ? `data:image/jpeg;base64,${toBase64(thumb)}` : null;
+    if (head && thumb) out = { uri: `data:image/jpeg;base64,${toBase64(thumb)}`, rotate: rotationFromHead(head) };
   }
-  thumbs.set(path, uri);
-  return uri;
+  // 500 vignettes au plus en mémoire (environ 10 Mo) : les plus anciennes partent d'abord.
+  if (thumbs.size >= 500) thumbs.delete(thumbs.keys().next().value as string);
+  thumbs.set(path, out);
+  return out;
 }
 
 /** Un fichier du PC à montrer en grand (vidéo : une image tirée vers 1 s). Renvoie son uri locale. */
@@ -574,13 +545,72 @@ export async function groupFiles(pc: PcSettings, password: string, g: FolderGrou
 /** Un fichier du PC prêt pour la télé (et pour le téléphone) : photo réduite, ou vidéo lue au fil de l'eau. */
 export async function prepareForTv(pc: PcSettings, password: string, f: PcFile) {
   const prep = Pg.tvPrepare;
-  if (!prep) throw Object.assign(new Error('Indisponible'), { code: 'UNSUPPORTED' });
+  if (!prep) throw Object.assign(new Error(t.err.unsupported), { code: 'UNSUPPORTED' });
   try {
     return await again(() => prep(f.path, f.size, isVideo(f.name)));
   } catch (e) {
     if (errorCode(e) !== 'NOT_CONNECTED') throw e;
     await connect(pc, password);
     return prep(f.path, f.size, isVideo(f.name));
+  }
+}
+
+/**
+ * Une vidéo du PC pour la télé : le téléphone la copie en arrière-plan (lue au fil de l'eau sur le
+ * PC, elle saccadait) et rend la main dès qu'assez est arrivé (readyToPlay). La télé lit la copie,
+ * et le PC pour ce qui n'est pas encore arrivé. `onProgress` : octets déjà copiés.
+ */
+export async function bufferVideoForTv(pc: PcSettings, password: string, f: PcFile, onProgress: (bytes: number) => void, wanted: () => boolean = () => true) {
+  const buffer = Pg.tvBufferVideo;
+  if (!buffer) return prepareForTv(pc, password, f);
+  let have = 0;
+  let failed = false;
+  let wake: (() => void) | null = null;
+  const started = Date.now();
+  let firstAt = -1;
+  let firstBytes = 0;
+  const sub = Pg.addListener('onProgress', (e) => {
+    if (e.id !== 'tv') return;
+    if (e.bytes < 0) failed = true;
+    else {
+      if (firstAt < 0) {
+        firstAt = Date.now();
+        firstBytes = e.bytes;
+      }
+      have = Math.max(have, e.bytes);
+      onProgress(have);
+    }
+    wake?.();
+  });
+  try {
+    let r;
+    try {
+      r = await buffer(f.path, f.size);
+    } catch (e) {
+      if (errorCode(e) !== 'NOT_CONNECTED' && errorCode(e) !== 'CONNECTION') throw e;
+      await connect(pc, password);
+      // Passé à une autre vidéo pendant la reconnexion : ne pas relancer celle-ci, elle arrêterait l'autre.
+      if (!wanted()) throw Object.assign(new Error(t.stopped), { code: 'CANCELLED' });
+      r = await buffer(f.path, f.size);
+    }
+    if (!r.buffered) return r;
+    have = Math.max(have, r.have ?? 0);
+    for (;;) {
+      if (failed) throw Object.assign(new Error(t.err.tvCopy), { code: 'TV_COPY' });
+      if (!wanted()) throw Object.assign(new Error(t.stopped), { code: 'CANCELLED' });
+      const secs = firstAt >= 0 ? (Date.now() - firstAt) / 1000 : 0;
+      const rate = secs >= 1 ? (have - firstBytes) / secs : 0;
+      if (readyToPlay(have, f.size, rate)) return r;
+      // Rien ne bouge depuis 30 s : on lance quand même, la télé lira le reste sur le PC.
+      if (Date.now() - started > 30_000 && have > 0) return r;
+      await new Promise<void>((resolve) => {
+        wake = resolve;
+        setTimeout(resolve, 500);
+      });
+      wake = null;
+    }
+  } finally {
+    sub.remove();
   }
 }
 

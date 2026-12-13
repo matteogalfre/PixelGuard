@@ -72,7 +72,7 @@ Même appli, même JS. Seul le module natif change : `modules/pgnative/ios`, en 
 
 ## Sous-dossiers des mois
 
-Un fichier rangé à la main dans un sous-dossier du mois (« 2026 Novembre/La Réunion », trois niveaux au plus, sans `_Doublons` ni dossier caché) compte comme déjà sur le PC : la comparaison lit ces sous-dossiers et l'index retient le chemin réel. Les nouveaux envois vont toujours à la racine du mois, et un nom pris seulement dans un sous-dossier ne force pas de « nom (1) ». La carte des mois compte aussi ces sous-dossiers.
+Un fichier rangé à la main dans un sous-dossier du mois (« 2026 Novembre/La Réunion », trois niveaux au plus, sans `_Doublons` ni dossier caché) compte comme déjà sur le PC : la comparaison lit ces sous-dossiers et l'index retient le chemin réel. Les nouveaux envois vont toujours à la racine du mois, et un nom pris seulement dans un sous-dossier ne force pas de « nom (1) ».
 
 ## Outils du PC (0.5.0)
 
@@ -84,7 +84,6 @@ Un écran « Sur le PC » regroupe ce qui regarde les copies déjà faites.
 - **Vérification mensuelle du disque.** Une fois par mois, la tâche relit tout le disque et le compare aux fichiers du PC (MD5), par morceaux de 5 Go au plus par passage, en reprenant où elle s'était arrêtée. Un fichier différent est signalé (et sort de la liste « aussi sur le disque »), jamais remplacé.
 - **Doublons.** Photos et vidéos. L'appli liste tout le dossier du téléphone sur le PC, relit (MD5) seulement les fichiers de même taille, et propose de garder la copie rangée dans le mois de sa date de prise de vue (EXIF lu sur les 128 premiers Ko), puis le nom d'origine. Les autres vont dans `_Doublons`, au même chemin relatif ; l'index suit la copie gardée. Rien n'est effacé. Chaque fichier se voit en grand (copié dans le cache ; une vidéo donne une image tirée vers 1 s, 300 Mo au plus).
 - **Vérifier les copies.** Chaque copie qui a une empreinte (envoyée depuis la 0.4.0) est relue et comparée.
-- **Carte des mois.** Par mois : téléphone (et déjà sur le PC), dossier du mois sur le PC, disque dur (d'après le bilan).
 - **Ramener des photos.** On parcourt les dossiers du PC (vignettes EXIF des JPEG, 64 Ko lus), on choisit, et les fichiers reviennent dans la galerie (Android : `Pictures/PixelGuard` et `Movies/PixelGuard` ; iPhone : Photos).
 
 ## Plus tard, pas dans le prototype

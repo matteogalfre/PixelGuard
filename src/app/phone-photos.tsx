@@ -6,15 +6,12 @@ import { galleryAlbums, galleryMedia } from '../gallery';
 import { shortMonth, t } from '../i18n';
 import { yearMonthOf } from '../logic';
 import { errorMessage } from '../native';
-import { useApp } from '../state';
 import { C, Card, Header, Icon, Screen, t as ty } from '../ui/kit';
 
 type Month = { key: number; count: number; cover: string };
 
 /** Les photos du téléphone mois par mois (tous les albums), pour les voir en grand ou sur la télé. */
 export default function PhonePhotos() {
-  const app = useApp();
-  const configured = !!(app.pc.host && app.pc.share);
   const [months, setMonths] = useState<Month[] | null>(null);
   const [error, setError] = useState('');
 
@@ -41,16 +38,6 @@ export default function PhonePhotos() {
   return (
     <Screen>
       <Header title={t.tools.tvRow} subtitle={t.tools.phonePhotosText} />
-      {configured ? (
-        <Card onPress={() => router.push('/photos')} style={{ flexDirection: 'row', alignItems: 'center', gap: 12 }}>
-          <Icon name="desktop-tower-monitor" size={22} color={C.accent} />
-          <View style={{ flex: 1 }}>
-            <Text style={ty.h3}>{t.tools.pcPhotosRow}</Text>
-            <Text style={ty.small}>{t.tools.pcPhotosRowSub}</Text>
-          </View>
-          <Icon name="chevron-right" size={20} color={C.muted} />
-        </Card>
-      ) : null}
       <Text style={ty.label}>{t.tools.phonePhotos}</Text>
       {error ? <Text style={[ty.small, { color: C.danger }]}>{error}</Text> : null}
       {!months && !error ? <Text style={ty.small}>…</Text> : null}

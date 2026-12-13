@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
-import { cleanDiskFolder, diskRequest, parseDiskList, parseDiskReport, spaceProblem, watcherStale } from '../src/diskReport.ts';
-import { fromBase64, parseExifDate, takenFromHead, thumbnailFromHead, toBase64, utf8, utf8Encode } from '../src/exif.ts';
+import { cleanDiskFolder, diskRequest, parseDiskList, parseDiskReport, parseHashList, spaceProblem, watcherStale } from '../src/diskReport.ts';
+import { fromBase64, parseExifDate, rotationFromHead, takenFromHead, thumbnailFromHead, toBase64, utf8, utf8Encode } from '../src/exif.ts';
 import { addPresent, decide, folderState, monthOfFolder, quarantinePath, recommendKeep } from '../src/logic.ts';
 
 /** Un début de JPEG avec un EXIF minimal : date de prise de vue et vignette (IFD1). */
@@ -175,4 +175,43 @@ test('photos du PC : mois réunis quel que soit le rangement, autres dossiers à
   assert.equal(shotKeyFromName('DSC01234.JPG'), 0);
   const sorted = sortShots([{ name: 'DSC2.JPG' }, { name: 'VID_20261105_090000.mp4' }, { name: 'IMG_20261104_235959.jpg' }, { name: 'DSC10.JPG' }]);
   assert.deepEqual(sorted.map((f) => f.name), ['IMG_20261104_235959.jpg', 'VID_20261105_090000.mp4', 'DSC2.JPG', 'DSC10.JPG']);
+});
+
+/** Un début de JPEG dont l'IFD0 ne porte que l'orientation EXIF (0x0112). */
+function orientedJpeg(orientation: number, little = true): Uint8Array {
+  const u16 = (v: number) => (little ? [v & 255, v >> 8] : [v >> 8, v & 255]);
+  const u32 = (v: number) =>
+    little ? [v & 255, (v >> 8) & 255, (v >> 16) & 255, v >>> 24] : [v >>> 24, (v >> 16) & 255, (v >> 8) & 255, v & 255];
+  const tiff = [...(little ? [0x49, 0x49] : [0x4d, 0x4d]), ...u16(42), ...u32(8), ...u16(1), ...u16(0x0112), ...u16(3), ...u32(1), ...u16(orientation), 0, 0, ...u32(0)];
+  const app1 = [0x45, 0x78, 0x69, 0x66, 0, 0, ...tiff];
+  const len = app1.length + 2;
+  return new Uint8Array([0xff, 0xd8, 0xff, 0xe1, len >> 8, len & 255, ...app1, 0xff, 0xd9]);
+}
+
+test('orientation EXIF : le quart de tour qui remet la vignette droite', () => {
+  for (const little of [true, false]) {
+    assert.equal(rotationFromHead(orientedJpeg(1, little)), 0);
+    assert.equal(rotationFromHead(orientedJpeg(3, little)), 180);
+    assert.equal(rotationFromHead(orientedJpeg(6, little)), 90);
+    assert.equal(rotationFromHead(orientedJpeg(8, little)), 270);
+  }
+  assert.equal(rotationFromHead(fakeJpeg('2026:11:25 14:03:12', [0xff, 0xd8, 0xff, 0xd9])), 0);
+  assert.equal(rotationFromHead(new Uint8Array([0xff, 0xd8])), 0);
+});
+
+test('empreintes du PC : lignes valides gardées, le reste ignoré', () => {
+  const md5 = '5d41402abc4b2a76b9719d911017c592';
+  const text = [
+    `﻿${md5}\t5\t2026 Novembre/A.jpg`,
+    `${md5.toUpperCase()}\t12\t2026 Novembre\\b.jpg`,
+    `pasunmd5\t5\tx.jpg`,
+    `${md5}\t-3\ty.jpg`,
+    `${md5}\t5`,
+    `${md5}\t5\t   `,
+    '',
+  ].join('\r\n');
+  const m = parseHashList(text);
+  assert.equal(m.size, 2);
+  assert.deepEqual(m.get('2026 novembre/a.jpg'), { md5, size: 5 });
+  assert.deepEqual(m.get('2026 novembre/b.jpg'), { md5, size: 12 });
 });
