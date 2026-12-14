@@ -5,18 +5,19 @@ import { Redirect, router, useFocusEffect } from 'expo-router';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { ActivityIndicator, Alert, Platform, Pressable, Text, View } from 'react-native';
 
-import { preview, relocate, runBackup, stop, type BackupResult, type Progress } from '../engine';
+import { BACKUP_STEPS, preview, relocate, runBackup, stop, type BackupResult, type Progress } from '../engine';
 import { spaceProblem } from '../diskReport';
-import { readDiskReport, type DiskReport } from '../pcTools';
+import { readDiskReport, requestDisk, type DiskReport } from '../pcTools';
 import { diskLine } from '../ui/diskLine';
 import { ago, lang, periodLabel, t } from '../i18n';
-import { folderFor, humanBytes, humanDuration, joinPath, typicalRate } from '../logic';
+import { folderFor, humanBytes, humanDuration, typicalRate } from '../logic';
 import { errorCode, errorMessage, isDemo, Pg } from '../native';
 import { loadSnapshot, saveSnapshot, type Snapshot } from '../store';
 import { useApp } from '../state';
+import { tvAvailable } from '../tv';
 import { PhoneThumb } from '../ui/ItemThumb';
 import { Logo } from '../ui/Logo';
-import { Bar, C, Card, DoneCheck, Dot, F, Icon, IconButton, MainButton, Ring, Screen, Segmented, Sparkline, success, t as ty, tap, Thumb } from '../ui/kit';
+import { Bar, C, Card, DoneCheck, Dot, F, Icon, IconButton, MainButton, Ring, Screen, Sparkline, success, t as ty, tap } from '../ui/kit';
 
 /** Libère l'écran allumé, sans planter s'il n'avait pas pu être activé. */
 function releaseAwake(tag: string) {
@@ -56,6 +57,12 @@ export default function Home() {
   const cmpRun = useRef(0);
   const configured = !!(pc.host && pc.share);
   const [diskReport, setDiskReport] = useState<DiskReport | null>(null);
+  // Le choix « PC seulement » / « PC et disque dur » qu'on vient de faire, le temps que la tâche
+  // du PC le prenne en compte (elle passe chaque minute).
+  const [pausedWanted, setPausedWanted] = useState<boolean | null>(null);
+  useEffect(() => {
+    if (pausedWanted != null && diskReport?.paused === pausedWanted) setPausedWanted(null);
+  }, [diskReport, pausedWanted]);
   // La dernière comparaison retenue : ses chiffres s'affichent dès l'ouverture, avant la nouvelle.
   const [snapshot, setSnapshot] = useState<Snapshot | null>(null);
   useEffect(() => {
@@ -173,9 +180,24 @@ export default function Home() {
   const chosen = albums.filter((a) => selected.includes(a.id));
   const toSend = cmp ? cmp.missing.filter((m) => !excluded.has(m.id)) : [];
   const toSendBytes = toSend.reduce((n, m) => n + m.size, 0);
-  const lastRun = app.history[0];
-  const isCustom = !['all', 'thisMonth', 'lastMonth'].includes(app.period.kind);
   const disk = { report: diskReport, ...diskLine(diskReport) };
+  // Un disque dur réglé, et une tâche du PC assez récente pour la pause : on peut choisir.
+  const destKnown = !!diskReport?.configured && diskReport.paused != null;
+  const destPaused = pausedWanted ?? diskReport?.paused ?? false;
+  function pickDest() {
+    Alert.alert(t.destTitle, t.destText, [
+      { text: t.cancel, style: 'cancel' },
+      ...[false, true].map((paused) => ({
+        text: paused ? t.destPc : t.destBoth,
+        onPress: () => {
+          if (paused === destPaused) return;
+          requestDisk(pc, app.password, { action: paused ? 'pause' : 'resume' })
+            .then(() => setPausedWanted(paused))
+            .catch((e) => Alert.alert('PixelGuard', errorMessage(e)));
+        },
+      })),
+    ]);
+  }
   const space = cmp ? spaceProblem(toSendBytes, cmp.space.free, cmp.space.total) : null;
 
   async function backup() {
@@ -226,18 +248,16 @@ export default function Home() {
       <Screen>
         <View style={{ height: 8 }} />
         <Text style={ty.label}>{t.phase[progress.phase]}</Text>
-        <View style={{ alignItems: 'center', marginVertical: 8 }}>
-          <Ring value={sending ? ratio : 0} size={230} stroke={16} label={sending ? `${Math.floor(ratio * 100)} %, ${t.files(progress.doneFiles, progress.totalFiles)}` : t.phase[progress.phase]}>
-            {sending ? (
-              <>
-                <Text style={ty.big} maxFontSizeMultiplier={1.3}>{Math.floor(ratio * 100)} %</Text>
-                <Text style={ty.small} maxFontSizeMultiplier={1.3}>{t.files(progress.doneFiles, progress.totalFiles)}</Text>
-              </>
-            ) : (
-              <Text style={[ty.small, { textAlign: 'center', paddingHorizontal: 30 }]}>{progress.detail ?? '…'}</Text>
-            )}
-          </Ring>
-        </View>
+        {sending ? (
+          <View style={{ alignItems: 'center', marginVertical: 8 }}>
+            <Ring value={ratio} size={230} stroke={16} label={`${Math.floor(ratio * 100)} %, ${t.files(progress.doneFiles, progress.totalFiles)}`}>
+              <Text style={ty.big} maxFontSizeMultiplier={1.3}>{Math.floor(ratio * 100)} %</Text>
+              <Text style={ty.small} maxFontSizeMultiplier={1.3}>{t.files(progress.doneFiles, progress.totalFiles)}</Text>
+            </Ring>
+          </View>
+        ) : (
+          <BackupSteps progress={progress} />
+        )}
 
         {sending ? (
           <Card>
@@ -322,7 +342,7 @@ export default function Home() {
   const etaSeconds = cmp && toSend.length ? toSendBytes / (measuredRate ?? 25e6) : 0;
 
   const sample = stats?.samples[0] ?? { name: '20261125_093012.jpg', taken: 0, modified: 0, bucketName: 'Camera', video: false };
-  const sortingExample = joinPath(pc.share || 'PixelGuard', pc.folder, folderFor(sample, app.sorting, pc.lang ?? lang), sample.name).replace(/\//g, ' › ');
+  const sortingFolder = (folderFor(sample, app.sorting, pc.lang ?? lang) || pc.folder || pc.share || 'PixelGuard').replace(/\//g, ' › ');
 
   return (
     <Screen>
@@ -332,6 +352,8 @@ export default function Home() {
           <Text style={[ty.h2, { fontFamily: F.black }]}>PixelGuard</Text>
         </View>
         <View style={{ flexDirection: 'row', gap: 8 }}>
+          {/* Les photos mois par mois, à montrer sur la télé (Android) ou à voir en grand. */}
+          <IconButton icon={tvAvailable ? 'television-play' : 'image-multiple-outline'} label={tvAvailable ? t.tools.tvRow : t.tools.photosHub} onPress={() => router.push('/photos')} />
           <IconButton icon="history" label={t.historyTitle} onPress={() => router.push('/history')} />
           <IconButton icon="cog-outline" label={t.pcRow} onPress={() => router.push('/pc')} />
         </View>
@@ -358,12 +380,6 @@ export default function Home() {
         {etaSeconds > 120 ? (
           <Text style={[ty.small, { textAlign: 'center', marginTop: 2 }]}>{t.estimate(humanDuration(etaSeconds), measuredRate != null)}</Text>
         ) : null}
-        {etaSeconds > 1800 ? <Text style={[ty.hint, { textAlign: 'center', marginTop: 2, paddingHorizontal: 12 }]}>{t.longTip}</Text> : null}
-        {lastRun ? (
-          <Pressable onPress={() => router.push('/history')} accessibilityRole="button" hitSlop={12}>
-            <Text style={[ty.small, { marginTop: 2 }]}>{t.lastRun(ago(lastRun.at))}</Text>
-          </Pressable>
-        ) : null}
       </View>
 
       {result && !result.failed && !result.cancelled ? (
@@ -382,53 +398,27 @@ export default function Home() {
         </Card>
       ) : null}
 
-      <View style={{ flexDirection: 'row', gap: 12 }}>
-        <Card style={{ flex: 1 }} onPress={() => router.push('/pc')}>
-          <Icon name="monitor" size={22} color={C.accent} />
-          <Text style={ty.h3} numberOfLines={1}>{configured ? pc.name || pc.host : t.noPc}</Text>
-          {configured ? (
-            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
-              <Dot color={online == null ? C.faint : online ? C.ok : C.danger} />
-              <Text style={ty.small} numberOfLines={1}>
-                {online == null ? '…' : online ? t.online : t.offline} · {pc.share}
-              </Text>
-            </View>
-          ) : null}
-        </Card>
-        <Card style={{ flex: 1 }} onPress={() => router.push('/albums')}>
-          <View style={{ flexDirection: 'row', height: 22 }}>
-            {chosen.slice(0, 4).map((a, i) => (
-              <Thumb key={a.id} uri={a.cover} size={22} radius={11} style={{ marginLeft: i ? -6 : 0, borderWidth: 1.5, borderColor: C.bg }} />
-            ))}
-            {chosen.length === 0 ? <Icon name="image-multiple-outline" size={22} color={C.accent} /> : null}
-          </View>
-          <Text style={ty.h3}>{t.sources}</Text>
-          <Text style={ty.small} numberOfLines={1}>
-            {chosen.length ? `${t.albumsCount(chosen.length)} · ${t.kinds[app.kinds]}` : t.noAlbum}
-          </Text>
-        </Card>
-      </View>
-
-      <Card onPress={() => router.push('/sorting')} style={{ flexDirection: 'row', alignItems: 'center', gap: 14 }}>
-        <Icon name="file-tree-outline" size={24} color={C.accent} />
-        <View style={{ flex: 1, gap: 2 }}>
-          <Text style={ty.h3}>{t.sortingRow}</Text>
-          <Text style={ty.mono} numberOfLines={1}>{sortingExample}</Text>
-        </View>
-        <Icon name="chevron-right" size={22} color={C.muted} />
+      {/* Ce qui part et où : une seule carte, une ligne par réglage. */}
+      <Card style={{ paddingVertical: 4, paddingHorizontal: 0, gap: 0 }}>
+        <SetupRow
+          icon="monitor"
+          label={t.rowPc}
+          value={configured ? pc.name || pc.host : t.noPc}
+          dot={configured ? (online == null ? C.faint : online ? C.ok : C.danger) : undefined}
+          onPress={() => router.push('/pc')}
+        />
+        <SetupRow
+          icon="image-multiple-outline"
+          label={t.rowAlbums}
+          value={chosen.length ? `${t.albumsCount(chosen.length)} · ${t.kinds[app.kinds]}` : t.noAlbum}
+          onPress={() => router.push('/albums')}
+        />
+        <SetupRow icon="calendar-range" label={t.rowPeriod} value={periodLabel(app.period)} onPress={() => router.push('/period')} />
+        <SetupRow icon="file-tree-outline" label={t.rowSorting} value={sortingFolder} onPress={() => router.push('/sorting')} last={!destKnown} />
+        {destKnown ? (
+          <SetupRow icon="harddisk" label={t.rowDest} value={destPaused ? t.destPc : t.destBoth} onPress={pickDest} last />
+        ) : null}
       </Card>
-
-      <Segmented<string>
-        options={[
-          ...(['all', 'thisMonth', 'lastMonth'] as const).map((k) => ({ value: k, label: t.periods[k] })),
-          { value: 'custom', label: isCustom ? periodLabel(app.period) : t.custom },
-        ]}
-        value={isCustom ? 'custom' : app.period.kind}
-        onChange={(k) => {
-          if (k === 'all' || k === 'thisMonth' || k === 'lastMonth') app.setPeriod({ kind: k });
-          else router.push('/period');
-        }}
-      />
 
       <MainButton
         label={!configured ? t.noPc : cmp ? (toSend.length ? t.backupN(toSend.length) : t.checkAgain) : t.backup}
@@ -464,12 +454,7 @@ export default function Home() {
                 </Text>
               </View>
               {cmp.missing.length ? (
-                <Pressable
-                  onPress={() => router.push('/review')}
-                  accessibilityRole="button"
-                  accessibilityLabel={t.choose}
-                  style={{ flexDirection: 'row', gap: 6, flexWrap: 'wrap' }}
-                >
+                <View style={{ flexDirection: 'row', gap: 6, flexWrap: 'wrap' }} accessibilityElementsHidden importantForAccessibility="no-hide-descendants">
                   {cmp.missing.slice(0, 7).map((m) => (
                     <PhoneThumb key={m.id} uri={m.uri} video={m.video} size={40} radius={10} style={excluded.has(m.id) ? { opacity: 0.25 } : undefined} />
                   ))}
@@ -478,14 +463,20 @@ export default function Home() {
                       <Text style={[ty.small, { color: C.text }]}>{t.more(cmp.missing.length - 7)}</Text>
                     </View>
                   ) : null}
-                </Pressable>
+                </View>
               ) : null}
-              {excluded.size ? <Alert2 icon="minus-circle-outline" color={C.muted} text={t.excludedNote(excluded.size)} /> : null}
-              {cmp.renamed > 0 ? <Alert2 icon="alert" color={C.warn} text={t.cmpRenamed(cmp.renamed)} /> : null}
-              {cmp.extraOnPc > 0 ? <Alert2 icon="information" color={C.muted} text={t.cmpExtra(cmp.extraOnPc)} /> : null}
-              {!cmp.encrypted ? <Alert2 icon="lock-open-alert" color={C.warn} text={t.cmpNotEncrypted} /> : null}
-              {space === 'full' ? <Alert2 icon="harddisk" color={C.danger} text={t.spaceFull(size(cmp.space.free), size(toSendBytes))} /> : null}
-              {space === 'low' ? <Alert2 icon="harddisk" color={C.warn} text={t.spaceLow(size(cmp.space.free))} /> : null}
+              {/* Une seule alerte à la fois : la plus grave. */}
+              {space === 'full' ? (
+                <Alert2 icon="harddisk" color={C.danger} text={t.spaceFull(size(cmp.space.free), size(toSendBytes))} />
+              ) : !cmp.encrypted ? (
+                <Alert2 icon="lock-open-alert" color={C.warn} text={t.cmpNotEncrypted} />
+              ) : space === 'low' ? (
+                <Alert2 icon="harddisk" color={C.warn} text={t.spaceLow(size(cmp.space.free))} />
+              ) : cmp.renamed > 0 ? (
+                <Alert2 icon="alert" color={C.warn} text={t.cmpRenamed(cmp.renamed)} />
+              ) : excluded.size ? (
+                <Alert2 icon="minus-circle-outline" color={C.muted} text={t.excludedNote(excluded.size)} />
+              ) : null}
             </View>
           ) : null}
         </Card>
@@ -534,5 +525,76 @@ function Alert2({ icon, color, text }: { icon: keyof typeof MaterialCommunityIco
       <Icon name={icon} size={16} color={color} style={{ marginTop: 2 }} />
       <Text style={[ty.small, { flex: 1, color }]}>{text}</Text>
     </View>
+  );
+}
+
+/**
+ * Avant le premier envoi (connexion, galerie, comparaison avec le PC, dossiers), qui peut prendre
+ * une minute sur une grosse sélection : chaque étape, cochée une fois faite, celle en cours avec
+ * ce qu'elle fait et son avancement quand on le connaît. Sans ça, l'écran semblait figé.
+ */
+function BackupSteps({ progress }: { progress: Progress }) {
+  const at = progress.phase === 'done' ? BACKUP_STEPS.length : BACKUP_STEPS.indexOf(progress.phase);
+  const bar = progress.stepTotal ? Math.min(1, (progress.stepDone ?? 0) / progress.stepTotal) : null;
+  return (
+    <Card style={{ gap: 14 }}>
+      {BACKUP_STEPS.map((phase, i) => {
+        const done = i < at;
+        const now = i === at;
+        return (
+          <View key={phase} style={{ gap: 6 }}>
+            <View
+              style={{ flexDirection: 'row', alignItems: 'center', gap: 12, minHeight: 24 }}
+              accessible
+              accessibilityLabel={`${t.phase[phase]}${done ? ', ✓' : ''}${now && progress.detail ? `, ${progress.detail}` : ''}`}
+            >
+              <View style={{ width: 22, alignItems: 'center' }}>
+                {done ? (
+                  <Icon name="check-circle" size={22} color={C.ok} />
+                ) : now ? (
+                  <ActivityIndicator size="small" color={C.accent} />
+                ) : (
+                  <Icon name="circle-outline" size={22} color={C.faint} />
+                )}
+              </View>
+              <Text style={[ty.body, { color: done || now ? C.text : C.faint, fontFamily: now ? F.semi : F.regular }]}>{t.phase[phase]}</Text>
+            </View>
+            {now && progress.detail ? <Text style={[ty.small, { marginLeft: 34 }]}>{progress.detail}</Text> : null}
+            {now && bar != null ? (
+              <View style={{ marginLeft: 34 }}>
+                <Bar value={bar} height={6} />
+              </View>
+            ) : null}
+          </View>
+        );
+      })}
+    </Card>
+  );
+}
+
+/** Une ligne de la carte des réglages : ce que c'est, ce qui est choisi, et on touche pour changer. */
+function SetupRow({ icon, label, value, dot, onPress, last }: { icon: React.ComponentProps<typeof Icon>['name']; label: string; value: string; dot?: string; onPress: () => void; last?: boolean }) {
+  return (
+    <Pressable
+      onPress={() => {
+        tap();
+        onPress();
+      }}
+      accessibilityRole="button"
+      accessibilityLabel={`${label} : ${value}`}
+      style={({ pressed }) => ({
+        flexDirection: 'row', alignItems: 'center', gap: 12, minHeight: 52, paddingHorizontal: 16,
+        backgroundColor: pressed ? C.surfaceHi : 'transparent',
+        borderBottomWidth: last ? 0 : 1, borderBottomColor: C.line,
+      })}
+    >
+      <Icon name={icon} size={20} color={C.accent} />
+      <Text style={ty.body}>{label}</Text>
+      <View style={{ flex: 1, flexDirection: 'row', alignItems: 'center', justifyContent: 'flex-end', gap: 6 }}>
+        {dot ? <Dot color={dot} /> : null}
+        <Text style={[ty.small, { flexShrink: 1, textAlign: 'right' }]} numberOfLines={1}>{value}</Text>
+      </View>
+      <Icon name="chevron-right" size={20} color={C.muted} />
+    </Pressable>
   );
 }

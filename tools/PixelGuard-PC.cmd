@@ -177,7 +177,9 @@ function Install-DiskWatcher([string]$dir, $guid = $null, $rel = $null) {
   # Sans nouveau disque, on garde celui déjà choisi (le dossier des photos, lui, suit $dir).
   if ($null -eq $guid) { $guid = if ($current) { [string]$current.guid } else { '' } }
   if ($null -eq $rel) { $rel = if ($current) { [string]$current.rel } else { '' } }
-  $cfg = [ordered]@{ guid = $guid; rel = $rel; source = $dir }
+  # « PC seulement » choisi depuis le téléphone : gardé tant que c'est le même disque.
+  $paused = [bool]($current -and $current.paused -and [string]$current.guid -eq [string]$guid)
+  $cfg = [ordered]@{ guid = $guid; rel = $rel; source = $dir; paused = $paused }
   [IO.File]::WriteAllText($cfgPath, ($cfg | ConvertTo-Json), (New-Object Text.UTF8Encoding $false))
   if (-not $current -or $current.guid -ne $guid -or $current.source -ne $dir) {
     Remove-Item (Join-Path $ToolDir 'etat.json') -ErrorAction SilentlyContinue
@@ -450,6 +452,8 @@ $r = [ordered]@{
   lastSeen = [string](Keep 'lastSeen' '')
   lastSync = [string](Keep 'lastSync' '')
   syncing = $false
+  # « PC seulement » : le disque est connu mais plus rien n'y est copié.
+  paused = $false
   phase = ''
   todo = 0
   verified = 0
@@ -524,6 +528,15 @@ function Invoke-Request {
   if ($req.action -eq 'stop') {
     Save-Config '' ''
     $r.request = 'stopped'
+    return
+  }
+  if ($req.action -eq 'pause' -or $req.action -eq 'resume') {
+    if (-not $cfg.guid) { $r.request = 'invalid'; return }
+    # Sans toucher à l'état (vérification en cours, dernière copie) : seulement la pause.
+    $next = [ordered]@{ guid = [string]$cfg.guid; rel = [string]$cfg.rel; source = $src; paused = ($req.action -eq 'pause') }
+    [IO.File]::WriteAllText($cfgPath, ($next | ConvertTo-Json), $utf8)
+    $script:cfg = [pscustomobject]$next
+    $r.request = if ($next.paused) { 'paused' } else { 'resumed' }
     return
   }
   if ($req.action -ne 'set') { $r.request = 'invalid'; return }
@@ -608,6 +621,7 @@ function Get-Todo([string]$target) {
 function Invoke-Sync {
   if (-not $cfg.guid) { return }
   $r.configured = $true
+  $r.paused = [bool]$cfg.paused
   # Le disque : le dossier marqué de notre identifiant, quelle que soit sa lettre aujourd'hui.
   $target = $null
   foreach ($d in @(Get-PSDrive -PSProvider FileSystem -ErrorAction SilentlyContinue)) {
@@ -630,6 +644,12 @@ function Invoke-Sync {
   $r.path = $target
   $r.lastSeen = (Now)
   Set-Space $target 'diskFree' 'diskSize'
+  # « PC seulement » : le disque est vu, mais rien n'y est copié ni vérifié. À la reprise, il
+  # rattrape tout ce qui est arrivé sur le PC entre-temps.
+  if ($cfg.paused) {
+    Save-State
+    return
+  }
 
   # Rien de neuf depuis la dernière copie (aucun dossier modifié) et le disque était déjà là : on
   # ne relit pas tout le disque à chaque passage.
@@ -847,6 +867,18 @@ $r.verifyRunning = [bool]$state.verifyStart
 $r.verifyBad = @($state.verifyBad | Select-Object -First 200)
 $r.checkedAt = (Now)
 Write-Report
+# Envois coupés net (Wi-Fi perdu) : le téléphone n'a pas pu effacer son « .part ». Une fois par
+# jour, ceux qui n'ont pas bougé depuis 7 jours partent : une reprise aussi vieille recommencera de zéro.
+$partsDone = Join-Path $here 'parts.fait'
+try {
+  if (-not (Test-Path -LiteralPath $partsDone) -or (Get-Item -LiteralPath $partsDone).LastWriteTimeUtc -lt [datetime]::UtcNow.AddDays(-1)) {
+    $partsBefore = [datetime]::UtcNow.AddDays(-7)
+    Get-ChildItem -LiteralPath $src -Filter '*.part' -File -Recurse -Force -ErrorAction SilentlyContinue |
+      Where-Object { $_.LastWriteTimeUtc -lt $partsBefore } |
+      Remove-Item -Force -ErrorAction SilentlyContinue
+    [IO.File]::WriteAllText($partsDone, '', $utf8)
+  }
+} catch { }
 # Après le bilan : un long calcul d'empreintes ne retarde pas ce que le téléphone affiche.
 try { Invoke-Hashes } catch { }
 '@

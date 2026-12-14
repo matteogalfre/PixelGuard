@@ -123,8 +123,11 @@ class PgNativeModule : Module() {
       // peuvent peser plusieurs Go.
       try { File(context.cacheDir, "pg-tv").deleteRecursively() } catch (_: Exception) {}
       TransferService.onStopRequested = { reason ->
-        cancelled.set(true)
-        sendEvent("onStopRequested", mapOf<String, Any?>("reason" to reason))
+        // « Arrêter » touché : seulement celui que montre la notification (le JS arrête le sien).
+        // Fin des 6 h : le service s'arrête pour tous, donc tout s'arrête, envois compris.
+        val owner = if (reason == "user") shownHolder()?.title else null
+        if (owner == null) cancelled.set(true)
+        sendEvent("onStopRequested", mapOf<String, Any?>("reason" to reason, "owner" to owner))
       }
     }
 
@@ -287,15 +290,15 @@ class PgNativeModule : Module() {
       startService(title, text, stopLabel)
     }
 
-    Function("updateTransferService") { text: String, progress: Int, max: Int ->
-      val ctx = context
-      val title = serviceTitle
-      // Seulement tant que le service tient le premier plan : après la limite de 6 h ou un refus,
-      // une notification « en cours » resterait affichée sans service derrière.
-      if (serviceRunning && TransferService.active) {
-        ctx.getSystemService(NotificationManager::class.java)
-          .notify(TransferService.NOTIFICATION_ID, TransferService.build(ctx, title, text, progress, max, true))
-      }
+    Function("updateTransferService") { text: String, progress: Int, max: Int, title: String ->
+      val h = synchronized(holders) { holders.lastOrNull { it.title == title } } ?: return@Function
+      h.text = text
+      h.progress = progress
+      h.max = max
+      h.updatedAt = System.currentTimeMillis()
+      // Seulement tant que le service tient le premier plan (showHolder le vérifie) : après la
+      // limite de 6 h ou un refus, une notification « en cours » resterait sans service derrière.
+      if (shownHolder() === h) showHolder(h)
     }
 
     Function("stopTransferService") { title: String, finalText: String ->
@@ -411,14 +414,14 @@ class PgNativeModule : Module() {
       withContext(Dispatchers.IO) { guard { tv.prepare(path, size.toLong(), video) } }
     }
 
-    AsyncFunction("tvBufferVideo") Coroutine { path: String, size: Double ->
-      withContext(Dispatchers.IO) { guard { tv.bufferVideo(path, size.toLong()) } }
+    AsyncFunction("tvBufferVideo") Coroutine { path: String, size: Double, convert: Boolean ->
+      withContext(Dispatchers.IO) { guard { tv.bufferVideo(path, size.toLong(), convert) } }
     }
 
     Function("tvCancel") { tv.cancelVideo() }
 
-    AsyncFunction("tvBufferLocal") Coroutine { uri: String, size: Double ->
-      withContext(Dispatchers.IO) { tv.bufferLocal(uri, size.toLong()) }
+    AsyncFunction("tvBufferLocal") Coroutine { uri: String, size: Double, convert: Boolean ->
+      withContext(Dispatchers.IO) { tv.bufferLocal(uri, size.toLong(), convert) }
     }
 
     // L'image d'une vidéo du PC, lue sur le PC par morceaux (sans copier la vidéo), gardée en cache.
@@ -1256,10 +1259,45 @@ class PgNativeModule : Module() {
   }
 
   private var serviceRunning = false
-  private var serviceTitle = ""
+
+  /**
+   * Ceux qui tiennent le service (la sauvegarde, la vérification, les outils, la télé), chacun
+   * reconnu par le titre de sa notification. Ils peuvent se chevaucher (la télé pendant une
+   * sauvegarde) : le service ne s'arrête qu'au départ du dernier, sinon fermer la télé coupait le
+   * premier plan de la sauvegarde. La notification montre celui qui avance (mis à jour il y a
+   * moins de 3 s), sinon le dernier arrivé ; « Arrêter » ne vise que celui-là.
+   */
+  private class Holder(val title: String, var text: String, val stopLabel: String) {
+    var progress = 0
+    var max = 0
+    var updatedAt = 0L
+  }
+  private val holders = ArrayList<Holder>()
+
+  private fun shownHolder(): Holder? = synchronized(holders) {
+    val now = System.currentTimeMillis()
+    holders.filter { now - it.updatedAt < 3000 }.maxByOrNull { it.updatedAt } ?: holders.lastOrNull()
+  }
+
+  /** Redessine la notification « en cours » pour `h`, sans redémarrer le service. */
+  private fun showHolder(h: Holder) {
+    if (!serviceRunning || !TransferService.active) return
+    TransferService.stopLabel = h.stopLabel
+    context.getSystemService(NotificationManager::class.java)
+      .notify(TransferService.NOTIFICATION_ID, TransferService.build(context, h.title, h.text, h.progress, h.max, true))
+  }
 
   private fun startService(title: String, text: String, stopLabel: String) {
     val ctx = context
+    synchronized(holders) {
+      holders.removeAll { it.title == title }
+      holders.add(Holder(title, text, stopLabel))
+    }
+    // Déjà en route pour un autre : pas de second démarrage (refusé en arrière-plan sur Android 12+).
+    if (serviceRunning && TransferService.active) {
+      shownHolder()?.let { showHolder(it) }
+      return
+    }
     TransferService.stopLabel = stopLabel
     TransferService.ensureChannel(ctx)
     // Android 13+ : la notification a besoin de cette permission (le service tourne sans).
@@ -1275,7 +1313,6 @@ class PgNativeModule : Module() {
     try {
       ctx.startForegroundService(intent)
       serviceRunning = true
-      serviceTitle = title
     } catch (e: Exception) {
       // Démarrage refusé (appli déjà en arrière-plan) : la sauvegarde continue écran allumé.
       serviceRunning = false
@@ -1284,6 +1321,19 @@ class PgNativeModule : Module() {
 
   private fun stopService(title: String, finalText: String) {
     val ctx = context
+    val left = synchronized(holders) {
+      holders.removeAll { it.title == title }
+      holders.lastOrNull()
+    }
+    if (left != null) {
+      // Un autre tient encore le service : il continue, avec sa notification.
+      if (finalText.isNotEmpty()) {
+        ctx.getSystemService(NotificationManager::class.java)
+          .notify(TransferService.DONE_ID, TransferService.build(ctx, title, finalText, 0, 0, false))
+      }
+      shownHolder()?.let { showHolder(it) }
+      return
+    }
     if (serviceRunning) {
       // Par un intent, jamais stopService : il passerait parfois avant startForeground (connexion
       // refusée en quelques millisecondes), et Android fermerait l'appli.

@@ -53,6 +53,7 @@ public final class PgNativeModule: Module {
   private let previews = DispatchQueue(label: "pixelguard.preview", qos: .userInitiated)
   /** Lu et écrit seulement sur le fil principal. */
   private var bgTask: UIBackgroundTaskIdentifier = .invalid
+  private var bgOwners = Set<String>()
 
   public func definition() -> ModuleDefinition {
     Name("PgNative")
@@ -194,9 +195,11 @@ public final class PgNativeModule: Module {
     // Pas de service de premier plan sur iPhone : l'écran reste allumé pendant l'envoi
     // (expo-keep-awake). Si l'appli passe en arrière-plan, iOS laisse une trentaine de secondes :
     // on s'en sert pour arrêter proprement (un « .part » de vidéo reste repris la fois suivante).
-    Function("startTransferService") { (_: String, _: String, _: String) in self.beginBackground() }
-    Function("updateTransferService") { (_: String, _: Int, _: Int) in }
-    Function("stopTransferService") { (_: String, _: String) in self.endBackground() }
+    // Compté par titre, comme sur Android : une opération qui finit ne coupe pas le temps
+    // d'arrière-plan d'une autre encore en cours.
+    Function("startTransferService") { (title: String, _: String, _: String) in self.beginBackground(title) }
+    Function("updateTransferService") { (_: String, _: Int, _: Int, _: String) in }
+    Function("stopTransferService") { (title: String, _: String) in self.endBackground(title) }
 
     // ---------- Libérer de la place
 
@@ -475,8 +478,9 @@ public final class PgNativeModule: Module {
 
   // Début et fin passent par la file principale, dans l'ordre des appels : une fin ne peut pas
   // doubler le début qu'elle doit clore.
-  private func beginBackground() {
+  private func beginBackground(_ owner: String) {
     DispatchQueue.main.async {
+      self.bgOwners.insert(owner)
       if self.bgTask != .invalid { return }
       self.bgTask = UIApplication.shared.beginBackgroundTask(withName: "pixelguard-backup") {
         // iOS appelle ce gestionnaire sur le fil principal, et veut la fin avant qu'il ne rende la
@@ -488,12 +492,16 @@ public final class PgNativeModule: Module {
     }
   }
 
-  private func endBackground() {
-    DispatchQueue.main.async { self.endBackgroundNow() }
+  private func endBackground(_ owner: String) {
+    DispatchQueue.main.async {
+      self.bgOwners.remove(owner)
+      if self.bgOwners.isEmpty { self.endBackgroundNow() }
+    }
   }
 
   /** Sur le fil principal seulement. */
   private func endBackgroundNow() {
+    bgOwners.removeAll()
     if bgTask == .invalid { return }
     UIApplication.shared.endBackgroundTask(bgTask)
     bgTask = .invalid

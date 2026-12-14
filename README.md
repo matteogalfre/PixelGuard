@@ -41,9 +41,10 @@ Obtainium keeps the app up to date straight from this repository's releases. And
 - [x] A history of past backups: date, files, size, speed
 - [x] Skips what's already there, even if the desktop app copied it over USB (with the by-month sorting)
 - [x] Encrypted transfers (SMB 3), with the phone's hardware AES
-- [x] Frees up space: every copy is read back and compared byte by byte before anything leaves the phone, then Android asks you and moves it to the trash
+- [x] Frees up space: every copy is checked against the original before anything leaves the phone (read back over Wi-Fi, or compared with the fingerprint the PC computed itself, the copy still there at the right size), then Android asks you and moves it to the trash
 - [x] Keeps the GPS location of your photos (it asks for the media location permission)
 - [x] Copies the PC photos to an external hard drive by itself whenever it's plugged in, checks every copy, never deletes or replaces anything on the drive. Once the PC file has installed the watcher, you pick the drive and the folder from the phone, and the app shows the copy as it goes and what isn't on the drive yet
+- [x] Choose from the home screen whether the backup goes to the PC only or to the PC and the hard drive (the drive catches up when you turn it back on)
 - [x] Frees up space only once a photo is also on the hard drive, if you want two copies off the phone
 - [x] Warns you before a backup when the PC (or the hard drive) is running out of space
 - [x] Reads the whole hard drive back once a month and compares it with the PC, to spot a drive that starts damaging files
@@ -51,7 +52,7 @@ Obtainium keeps the app up to date straight from this repository's releases. And
 - [x] Checks the copies on the PC against the fingerprint taken while sending, to spot a damaged or missing file early
 - [x] Brings photos back from the PC to the phone
 - [x] Browse the photos and videos on the PC month by month, whatever the sorting, and see them big on the phone
-- [x] Shows them on the TV for the whole family (DLNA, Android), and the photos on the phone too, month by month: the phone is the remote, with the next photo already in preview, a strip of the whole month, and a slideshow. Videos play to the end before the next one; a video from the PC is first copied to the phone, with a progress bar, so it plays without stutter. The TV lives in the settings
+- [x] Shows them on the TV for the whole family (DLNA, Android), and the photos on the phone too, month by month: the phone is the remote, with the next photo already in preview, a strip of the whole month, and a slideshow. Videos play to the end before the next one; a video is first made ready on the phone, with a progress bar: copied whole from the PC, and converted to a format every TV plays (upright, 1080p, 30 fps) unless it already is one, so it never shows squashed or stutters. The phone's and the PC's photos are in one place, behind the TV button at the top of the home screen
 - [x] In English or French
 
 ## Set up the PC (once)
@@ -119,7 +120,7 @@ Encryption costs some speed: the phone encrypts every packet and the PC decrypts
 - Transfers are encrypted when the PC supports SMB 3 (Windows 10 and 11, macOS). If it doesn't, the app says so when you pair it. Once encryption is on, it never quietly falls back to unencrypted: the backup stops instead.
 - The app remembers the name your PC announces when you pair it, and checks it before every sign-in. A device that answers at the same address under another name (a hotel or a friend's Wi-Fi) gets neither your user name nor the answer to your password.
 - Your password never travels in the clear, and it's stored encrypted in the Android Keystore. Use a long one: anyone on your network who captures a sign-in could try to guess it offline.
-- Nothing is deleted from the phone without a byte by byte check and Android's own confirmation, and it goes to the trash first.
+- Nothing is deleted from the phone without checking its copy (the whole file read back, or the fingerprint the PC computed while its task is running) and without Android's own confirmation, and it goes to the trash first.
 - On the TV, the phone hands over only the photo or video you're showing, and only to the TV you picked: no other device on the network can ask for it. The TV never gets your PC password, the phone reads the file and passes it along.
 
 ## Run it from source

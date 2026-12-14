@@ -96,9 +96,12 @@ export default function PcEdit() {
     }
   }
 
+  // Un PC déjà réglé : on ne cherche sur le réseau que si on veut changer sa connexion.
+  const [reconfigure, setReconfigure] = useState(!configured);
   useEffect(() => {
-    scan();
-  }, []);
+    if (reconfigure) scan();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [reconfigure]);
 
   function pick(pc: FoundPc) {
     tap();
@@ -265,181 +268,206 @@ export default function PcEdit() {
         </Card>
       ) : null}
 
-      <Step n={1} title={t.step1} active={!step1Done} done={step1Done}>
-        <View style={{ gap: 8 }}>
-          {scanning ? (
-            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10, paddingVertical: 6 }}>
-              <ActivityIndicator color={C.accent} />
-              <Text style={ty.small}>{t.searching}</Text>
-            </View>
-          ) : found ? (
-            <Text style={ty.small}>{found.length ? t.found(found.length) : t.nothingFound}</Text>
-          ) : null}
-          {(found ?? []).map((pc) => {
-            const on = pc.ip === host;
-            return (
-              <Pressable
-                key={pc.ip}
-                onPress={() => pick(pc)}
-                accessibilityRole="radio"
-                accessibilityState={{ selected: on, checked: on }}
-                accessibilityLabel={pc.name || pc.ip}
-                style={({ pressed }) => ({
-                  flexDirection: 'row', alignItems: 'center', gap: 12, padding: 12, borderRadius: 16,
-                  backgroundColor: on ? C.selected : pressed ? C.surfaceHi : C.inset,
-                  borderWidth: 1, borderColor: on ? C.accent : C.line,
-                })}
-              >
-                <Icon name="monitor" size={24} color={on ? C.accent : C.muted} />
-                <View style={{ flex: 1 }}>
-                  <Text style={ty.h3}>{pc.name || pc.ip}</Text>
-                  {pc.name ? <Text style={ty.small}>{pc.ip}</Text> : null}
-                </View>
-                {on ? <Icon name="check-circle" size={22} color={C.accent} /> : null}
-              </Pressable>
-            );
-          })}
-          {manual ? (
-            <Field label={t.manual} value={host} onChangeText={(v) => { setHost(v); setName(''); setInfo(null); setReady(false); }} placeholder={t.hostPh} />
-          ) : null}
-          <View style={{ flexDirection: 'row', gap: 20 }}>
-            <Pressable onPress={scan} disabled={scanning} accessibilityRole="button" hitSlop={12} style={{ minHeight: 32, justifyContent: 'center' }}>
-              <Text style={[ty.small, { color: C.accent, fontFamily: F.semi }]}>{t.rescan}</Text>
-            </Pressable>
-            {!manual ? (
-              <Pressable onPress={() => setManual(true)} accessibilityRole="button" hitSlop={12} style={{ minHeight: 32, justifyContent: 'center' }}>
-                <Text style={[ty.small, { color: C.accent, fontFamily: F.semi }]}>{t.manual}</Text>
-              </Pressable>
-            ) : null}
-          </View>
-          {found && !found.length ? <Help title={t.notFoundTitle} lines={t.notFoundHelp} /> : null}
-          {!host ? (
-            <Pressable onPress={() => { tap(); setSkipPick(true); }} accessibilityRole="button" style={{ minHeight: 44, justifyContent: 'center' }}>
-              <Text style={[ty.small, { color: C.accent, fontFamily: F.semi }]}>{t.notListedPrepare}</Text>
-            </Pressable>
-          ) : null}
-          {where === 1 ? errorNote : null}
-        </View>
-      </Step>
-
-      <Step n={2} title={t.step2} active={step1Done && !step2Done} done={step2Done}>
-        {step2Done ? (
+      {!reconfigure ? (
+        // Déjà réglé : un résumé, les trois étapes seulement si on veut changer quelque chose.
+        <Card style={{ gap: 10 }}>
           <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10 }}>
-            <Text style={[ty.small, { flex: 1 }]}>{t.step2Done(user)}</Text>
-            <Pressable onPress={() => { tap(); setInfo(null); setReady(false); }} accessibilityRole="button" hitSlop={10} style={{ minHeight: 32, justifyContent: 'center' }}>
-              <Text style={[ty.small, { color: C.accent, fontFamily: F.semi }]}>{t.change}</Text>
-            </Pressable>
+            <Icon name="monitor" size={22} color={C.accent} />
+            <Text style={[ty.h3, { flex: 1 }]} numberOfLines={1}>{name || host}</Text>
+            <Icon name={encrypt ? 'lock' : 'lock-open-variant-outline'} size={18} color={encrypt ? C.ok : C.warn} />
           </View>
-        ) : (
-          <View style={{ gap: 12 }}>
-            <Segmented<'win' | 'mac'>
-              options={[{ value: 'win', label: 'Windows' }, { value: 'mac', label: 'Mac' }]}
-              value={os}
-              onChange={setOs}
-            />
-            {os === 'win' ? (
-              <>
-                <Numbered n={1} text={prepAddress ? t.prepWinLocal : t.prepWin1} />
-                {prepAddress ? (
-                  <View style={{ paddingLeft: 34, gap: 4 }}>
-                    <Text selectable accessibilityLabel={prepAddress} style={[ty.h2, { color: C.accent, fontFamily: F.black }]}>{prepAddress}</Text>
-                    <Text style={ty.hint}>{t.prepWinLocalHint}</Text>
-                    <Text style={ty.hint} selectable>{t.prepPrint(prepFingerprint)}</Text>
-                  </View>
-                ) : null}
-                <Pressable
-                  onPress={sendLink}
-                  accessibilityRole="button"
-                  style={{ flexDirection: 'row', alignItems: 'center', gap: 8, alignSelf: 'flex-start', minHeight: 40, paddingLeft: 34 }}
-                >
-                  <Icon name="share-variant" size={18} color={C.accent} />
-                  <Text style={[ty.small, { color: C.accent, fontFamily: F.semi }]}>{t.prepSend}</Text>
-                </Pressable>
-                <Numbered n={2} text={t.prepWin2} />
-                <Numbered n={3} text={t.prepWin3} />
-                <MainButton label={t.scanButton} icon="qrcode-scan" onPress={() => setScanOpen(true)} busy={busy === 'login'} />
-                {where === 2 ? errorNote : null}
-                <Help title={t.prepAdvanced}>
-                  <Text style={ty.sub}>{t.prepText}</Text>
+          <Text style={ty.small} numberOfLines={1}>{uncPath(name || host, share, folder)}</Text>
+          <Pressable
+            onPress={() => {
+              tap();
+              setReconfigure(true);
+            }}
+            accessibilityRole="button"
+            hitSlop={10}
+            style={{ alignSelf: 'flex-start', minHeight: 32, justifyContent: 'center' }}
+          >
+            <Text style={[ty.small, { color: C.accent, fontFamily: F.semi }]}>{t.changeConnection}</Text>
+          </Pressable>
+        </Card>
+      ) : (
+        <>
+          <Step n={1} title={t.step1} active={!step1Done} done={step1Done}>
+            <View style={{ gap: 8 }}>
+              {scanning ? (
+                <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10, paddingVertical: 6 }}>
+                  <ActivityIndicator color={C.accent} />
+                  <Text style={ty.small}>{t.searching}</Text>
+                </View>
+              ) : found ? (
+                <Text style={ty.small}>{found.length ? t.found(found.length) : t.nothingFound}</Text>
+              ) : null}
+              {(found ?? []).map((pc) => {
+                const on = pc.ip === host;
+                return (
                   <Pressable
-                    onPress={async () => {
-                      tap();
-                      await Clipboard.setStringAsync(powershell(t.psDone, t.psUser, t.psPublic));
-                      setCopied(true);
-                      setTimeout(() => setCopied(false), 2000);
-                    }}
-                    accessibilityRole="button"
-                    accessibilityLabel={copied ? t.copied : t.copy}
-                    style={{ backgroundColor: C.inset, borderRadius: 14, padding: 12, gap: 8, borderWidth: 1, borderColor: C.line }}
+                    key={pc.ip}
+                    onPress={() => pick(pc)}
+                    accessibilityRole="radio"
+                    accessibilityState={{ selected: on, checked: on }}
+                    accessibilityLabel={pc.name || pc.ip}
+                    style={({ pressed }) => ({
+                      flexDirection: 'row', alignItems: 'center', gap: 12, padding: 12, borderRadius: 16,
+                      backgroundColor: on ? C.selected : pressed ? C.surfaceHi : C.inset,
+                      borderWidth: 1, borderColor: on ? C.accent : C.line,
+                    })}
                   >
-                    <Text style={[ty.mono, { color: C.text }]} selectable>{powershell(t.psDone, t.psUser, t.psPublic)}</Text>
-                    <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, alignSelf: 'flex-end' }}>
-                      <Icon name={copied ? 'check' : 'content-copy'} size={16} color={C.accent} />
-                      <Text style={[ty.small, { color: C.accent, fontFamily: F.semi }]}>{copied ? t.copied : t.copy}</Text>
+                    <Icon name="monitor" size={24} color={on ? C.accent : C.muted} />
+                    <View style={{ flex: 1 }}>
+                      <Text style={ty.h3}>{pc.name || pc.ip}</Text>
+                      {pc.name ? <Text style={ty.small}>{pc.ip}</Text> : null}
                     </View>
+                    {on ? <Icon name="check-circle" size={22} color={C.accent} /> : null}
                   </Pressable>
-                  <Text style={ty.hint}>{t.prepManual}</Text>
-                  {loginForm}
-                </Help>
-              </>
-            ) : (
-              <>
-                {t.prepMacSteps.map((line, i) => (
-                  <Numbered key={line} n={i + 1} text={line} />
-                ))}
-                {loginForm}
-                {where === 2 ? errorNote : null}
-                <Text style={ty.hint}>{t.prepMacAccount}</Text>
-              </>
-            )}
-          </View>
-        )}
-      </Step>
-
-      <Step n={3} title={t.step3} active={step2Done && !ready} done={ready}>
-        {info?.shares?.length ? (
-          <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8 }}>
-            {info.shares.map((sh) => {
-              const on = sh === share;
-              return (
-                <Pressable
-                  key={sh}
-                  onPress={() => { tap(); setShare(sh); setReady(false); }}
-                  accessibilityRole="radio"
-                  accessibilityState={{ selected: on, checked: on }}
-                  style={{ minHeight: 44, paddingHorizontal: 14, paddingVertical: 9, borderRadius: 20, borderWidth: 1, borderColor: on ? C.accent : C.line, backgroundColor: on ? C.selected : 'transparent', flexDirection: 'row', alignItems: 'center', gap: 6 }}
-                >
-                  <Icon name="folder-network-outline" size={16} color={on ? C.accent : C.muted} />
-                  <Text style={{ color: on ? C.accent : C.text, fontFamily: F.semi }}>{sh}</Text>
+                );
+              })}
+              {manual ? (
+                <Field label={t.manual} value={host} onChangeText={(v) => { setHost(v); setName(''); setInfo(null); setReady(false); }} placeholder={t.hostPh} />
+              ) : null}
+              <View style={{ flexDirection: 'row', gap: 20 }}>
+                <Pressable onPress={scan} disabled={scanning} accessibilityRole="button" hitSlop={12} style={{ minHeight: 32, justifyContent: 'center' }}>
+                  <Text style={[ty.small, { color: C.accent, fontFamily: F.semi }]}>{t.rescan}</Text>
                 </Pressable>
-              );
-            })}
-          </View>
-        ) : (
-          <Field label={t.shareManual} value={share} onChangeText={(v) => { setShare(v); setReady(false); }} placeholder={t.sharePh} />
-        )}
-        <Field label={t.folder} value={folder} onChangeText={(v) => { setFolder(v); setReady(false); }} placeholder={t.folderPh} />
-        {where === 3 ? errorNote : null}
-        {!ready ? <MainButton label={t.finish} icon="check" onPress={finish} busy={busy === 'finish'} disabled={!share} /> : null}
-        {ready ? (
-          <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
-            <Icon name="check-decagram" size={20} color={C.ok} />
-            <Text style={[ty.h3, { color: C.ok }]}>{t.ready}</Text>
-            <Text style={[ty.small, { flex: 1 }]} numberOfLines={1}>{uncPath(name || host, share, folder)}</Text>
-          </View>
-        ) : null}
-        {ready && secure != null ? (
-          <View style={{ flexDirection: 'row', alignItems: 'flex-start', gap: 8 }}>
-            <Icon name={secure ? 'lock' : 'lock-open-alert'} size={18} color={secure ? C.ok : C.warn} />
-            <Text style={[ty.small, { flex: 1, color: secure ? C.ok : C.warn }]}>{secure ? t.encrypted : t.notEncrypted}</Text>
-          </View>
-        ) : null}
-      </Step>
+                {!manual ? (
+                  <Pressable onPress={() => setManual(true)} accessibilityRole="button" hitSlop={12} style={{ minHeight: 32, justifyContent: 'center' }}>
+                    <Text style={[ty.small, { color: C.accent, fontFamily: F.semi }]}>{t.manual}</Text>
+                  </Pressable>
+                ) : null}
+              </View>
+              {found && !found.length ? <Help title={t.notFoundTitle} lines={t.notFoundHelp} /> : null}
+              {!host ? (
+                <Pressable onPress={() => { tap(); setSkipPick(true); }} accessibilityRole="button" style={{ minHeight: 44, justifyContent: 'center' }}>
+                  <Text style={[ty.small, { color: C.accent, fontFamily: F.semi }]}>{t.notListedPrepare}</Text>
+                </Pressable>
+              ) : null}
+              {where === 1 ? errorNote : null}
+            </View>
+          </Step>
 
-      {ready && !editing ? (
-        // Fin de l'appairage : direction l'accueil, qui compare tout seul avec le PC.
-        <MainButton label={t.goBackup} icon="cloud-upload" onPress={() => router.dismissTo('/')} />
-      ) : null}
+          <Step n={2} title={t.step2} active={step1Done && !step2Done} done={step2Done}>
+            {step2Done ? (
+              <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10 }}>
+                <Text style={[ty.small, { flex: 1 }]}>{t.step2Done(user)}</Text>
+                <Pressable onPress={() => { tap(); setInfo(null); setReady(false); }} accessibilityRole="button" hitSlop={10} style={{ minHeight: 32, justifyContent: 'center' }}>
+                  <Text style={[ty.small, { color: C.accent, fontFamily: F.semi }]}>{t.change}</Text>
+                </Pressable>
+              </View>
+            ) : (
+              <View style={{ gap: 12 }}>
+                <Segmented<'win' | 'mac'>
+                  options={[{ value: 'win', label: 'Windows' }, { value: 'mac', label: 'Mac' }]}
+                  value={os}
+                  onChange={setOs}
+                />
+                {os === 'win' ? (
+                  <>
+                    <Numbered n={1} text={prepAddress ? t.prepWinLocal : t.prepWin1} />
+                    {prepAddress ? (
+                      <View style={{ paddingLeft: 34, gap: 4 }}>
+                        <Text selectable accessibilityLabel={prepAddress} style={[ty.h2, { color: C.accent, fontFamily: F.black }]}>{prepAddress}</Text>
+                        <Text style={ty.hint}>{t.prepWinLocalHint}</Text>
+                        <Text style={ty.hint} selectable>{t.prepPrint(prepFingerprint)}</Text>
+                      </View>
+                    ) : null}
+                    <Pressable
+                      onPress={sendLink}
+                      accessibilityRole="button"
+                      style={{ flexDirection: 'row', alignItems: 'center', gap: 8, alignSelf: 'flex-start', minHeight: 40, paddingLeft: 34 }}
+                    >
+                      <Icon name="share-variant" size={18} color={C.accent} />
+                      <Text style={[ty.small, { color: C.accent, fontFamily: F.semi }]}>{t.prepSend}</Text>
+                    </Pressable>
+                    <Numbered n={2} text={t.prepWin2} />
+                    <Numbered n={3} text={t.prepWin3} />
+                    <MainButton label={t.scanButton} icon="qrcode-scan" onPress={() => setScanOpen(true)} busy={busy === 'login'} />
+                    {where === 2 ? errorNote : null}
+                    <Help title={t.prepAdvanced}>
+                      <Text style={ty.sub}>{t.prepText}</Text>
+                      <Pressable
+                        onPress={async () => {
+                          tap();
+                          await Clipboard.setStringAsync(powershell(t.psDone, t.psUser, t.psPublic));
+                          setCopied(true);
+                          setTimeout(() => setCopied(false), 2000);
+                        }}
+                        accessibilityRole="button"
+                        accessibilityLabel={copied ? t.copied : t.copy}
+                        style={{ backgroundColor: C.inset, borderRadius: 14, padding: 12, gap: 8, borderWidth: 1, borderColor: C.line }}
+                      >
+                        <Text style={[ty.mono, { color: C.text }]} selectable>{powershell(t.psDone, t.psUser, t.psPublic)}</Text>
+                        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, alignSelf: 'flex-end' }}>
+                          <Icon name={copied ? 'check' : 'content-copy'} size={16} color={C.accent} />
+                          <Text style={[ty.small, { color: C.accent, fontFamily: F.semi }]}>{copied ? t.copied : t.copy}</Text>
+                        </View>
+                      </Pressable>
+                      <Text style={ty.hint}>{t.prepManual}</Text>
+                      {loginForm}
+                    </Help>
+                  </>
+                ) : (
+                  <>
+                    {t.prepMacSteps.map((line, i) => (
+                      <Numbered key={line} n={i + 1} text={line} />
+                    ))}
+                    {loginForm}
+                    {where === 2 ? errorNote : null}
+                    <Text style={ty.hint}>{t.prepMacAccount}</Text>
+                  </>
+                )}
+              </View>
+            )}
+          </Step>
+
+          <Step n={3} title={t.step3} active={step2Done && !ready} done={ready}>
+            {info?.shares?.length ? (
+              <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8 }}>
+                {info.shares.map((sh) => {
+                  const on = sh === share;
+                  return (
+                    <Pressable
+                      key={sh}
+                      onPress={() => { tap(); setShare(sh); setReady(false); }}
+                      accessibilityRole="radio"
+                      accessibilityState={{ selected: on, checked: on }}
+                      style={{ minHeight: 44, paddingHorizontal: 14, paddingVertical: 9, borderRadius: 20, borderWidth: 1, borderColor: on ? C.accent : C.line, backgroundColor: on ? C.selected : 'transparent', flexDirection: 'row', alignItems: 'center', gap: 6 }}
+                    >
+                      <Icon name="folder-network-outline" size={16} color={on ? C.accent : C.muted} />
+                      <Text style={{ color: on ? C.accent : C.text, fontFamily: F.semi }}>{sh}</Text>
+                    </Pressable>
+                  );
+                })}
+              </View>
+            ) : (
+              <Field label={t.shareManual} value={share} onChangeText={(v) => { setShare(v); setReady(false); }} placeholder={t.sharePh} />
+            )}
+            <Field label={t.folder} value={folder} onChangeText={(v) => { setFolder(v); setReady(false); }} placeholder={t.folderPh} />
+            {where === 3 ? errorNote : null}
+            {!ready ? <MainButton label={t.finish} icon="check" onPress={finish} busy={busy === 'finish'} disabled={!share} /> : null}
+            {ready ? (
+              <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+                <Icon name="check-decagram" size={20} color={C.ok} />
+                <Text style={[ty.h3, { color: C.ok }]}>{t.ready}</Text>
+                <Text style={[ty.small, { flex: 1 }]} numberOfLines={1}>{uncPath(name || host, share, folder)}</Text>
+              </View>
+            ) : null}
+            {ready && secure != null ? (
+              <View style={{ flexDirection: 'row', alignItems: 'flex-start', gap: 8 }}>
+                <Icon name={secure ? 'lock' : 'lock-open-alert'} size={18} color={secure ? C.ok : C.warn} />
+                <Text style={[ty.small, { flex: 1, color: secure ? C.ok : C.warn }]}>{secure ? t.encrypted : t.notEncrypted}</Text>
+              </View>
+            ) : null}
+          </Step>
+
+          {ready && !editing ? (
+            // Fin de l'appairage : direction l'accueil, qui compare tout seul avec le PC.
+            <MainButton label={t.goBackup} icon="cloud-upload" onPress={() => router.dismissTo('/')} />
+          ) : null}
+        </>
+      )}
 
       {where === 4 ? errorNote : null}
 
@@ -503,7 +531,7 @@ export default function PcEdit() {
               <View style={{ gap: 2 }}>
                 <Text style={ty.big} maxFontSizeMultiplier={1.3}>{t.speedResult(humanBytes(speed.bytes / speed.seconds, lang))}</Text>
                 <Text style={ty.small}>
-                  {t.speedDetails(speed.dialect.replace('SMB_', 'SMB ').replace(/_/g, '.'), speed.encrypted, speed.signed, speed.signingCrypto)}
+                  {t.speedDetails(speed.encrypted)}
                 </Text>
               </View>
             ) : null}

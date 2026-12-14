@@ -12,6 +12,7 @@ export function diskLine(report: DiskReport | null | undefined): { text: string;
   if (report.watcher && watcherStale(report)) return { text: t.tools.diskStale(ago(Date.parse(report.checkedAt))), color: C.warn };
   // Surveillance installée, disque pas encore choisi : c'est à faire depuis le téléphone.
   if (!report.configured) return { text: report.watcher ? t.tools.diskPickPrompt : t.tools.diskNoChoice, color: report.watcher ? C.accent : C.muted };
+  if (report.paused) return { text: t.tools.diskPaused, color: C.muted };
   if (report.syncing) return { text: t.tools.diskSyncing(report.verified, report.todo, report.phase), color: C.accent };
   // Le disque ne pourra pas tout recevoir : à dire avant la liste des fichiers en attente.
   const need = report.missingBytes + report.todoBytes;

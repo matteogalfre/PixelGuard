@@ -30,7 +30,13 @@ import { lang as phoneLang, t } from './i18n';
 import { errorCode, errorMessage, Pg, type LoginInfo, type MediaItem } from './native';
 import { emptySettings, loadIndex, patchIndex, rememberIdentity, type CopyIndex, type PcSettings } from './store';
 
-export type Phase = 'connect' | 'scan' | 'compare' | 'send' | 'verify' | 'done';
+export type Phase = 'connect' | 'scan' | 'compare' | 'prepare' | 'send' | 'verify' | 'done';
+
+/** Les étapes d'une sauvegarde, dans l'ordre, pour l'écran d'attente avant le premier envoi. */
+export const BACKUP_STEPS: Phase[] = ['connect', 'scan', 'compare', 'prepare', 'send'];
+
+/** Ce que fait l'étape en cours, et où elle en est quand on le sait (`total` à 0 : on ne sait pas). */
+type Detail = (detail: string, done?: number, total?: number) => void;
 
 export type Live = { id: string; name: string; uri: string; size: number; bytes: number; video?: boolean };
 
@@ -49,6 +55,9 @@ export type Progress = {
   skipped: number;
   failed: number;
   detail?: string;
+  /** Avancement de l'étape en cours avant l'envoi (dossiers lus, tailles vérifiées…). */
+  stepDone?: number;
+  stepTotal?: number;
 };
 
 export type BackupResult = {
@@ -106,12 +115,14 @@ export function resetStop(): void {
  * Tailles lues fichier par fichier, par lots : sur une grosse galerie ça fait des milliers
  * d'allers-retours, donc l'avancement s'affiche et Arrêter est pris en compte entre deux lots.
  */
-async function statInBatches(paths: string[], onDetail: (d: string) => void): Promise<number[]> {
+async function statInBatches(paths: string[], onDetail: Detail): Promise<number[]> {
   const out: number[] = [];
+  if (paths.length > 200) onDetail(t.checkingOne(0, paths.length), 0, paths.length);
   for (let i = 0; i < paths.length; i += 200) {
     if (stopRequested) throw cancelledError();
     out.push(...(await again(() => Pg.statFiles(paths.slice(i, i + 200)))));
-    if (paths.length > 200) onDetail(t.checkingOne(Math.min(i + 200, paths.length), paths.length));
+    const done = Math.min(i + 200, paths.length);
+    if (paths.length > 200) onDetail(t.checkingOne(done, paths.length), done, paths.length);
   }
   return out;
 }
@@ -255,7 +266,7 @@ type Selection = {
  * plus ceux où l'index dit avoir déjà copié un fichier : si le rangement a changé, on ne recopie
  * pas ce qui est déjà sur le PC.
  */
-async function compareWithPc(opts: Selection, onDetail: (d: string) => void): Promise<Comparison> {
+async function compareWithPc(opts: Selection, onDetail: Detail, onScanned?: (count: number) => void): Promise<Comparison> {
   const { pc } = opts;
   // Les noms de dossiers suivent la langue fixée pour ce PC, pas celle du téléphone.
   const lang = pc.lang ?? opts.lang;
@@ -264,6 +275,7 @@ async function compareWithPc(opts: Selection, onDetail: (d: string) => void): Pr
     (m) => inPeriod(m, opts.period) && !opts.exclude?.has(m.id),
   );
   const index: CopyIndex = await loadIndex(pc.id);
+  onScanned?.(items.length);
 
   const targets = targetFolders(items, opts.sorting, lang);
   const dirs = new Set(targets.map((f) => joinPath(pc.folder, f)));
@@ -274,6 +286,7 @@ async function compareWithPc(opts: Selection, onDetail: (d: string) => void): Pr
   const states = new Map<string, FolderState>();
   const all = [...dirs];
   let listed = 0;
+  onDetail(t.cmpFolders(0, all.length), 0, all.length);
   // Les sous-dossiers des mois (« 2026 Novembre/La Réunion ») : ce qu'on y a rangé à la main
   // compte comme déjà sur le PC. Trois niveaux au plus, sans « _Doublons » ni dossiers cachés.
   const targetDirs = new Set(targets.map((f) => joinPath(pc.folder, f)));
@@ -286,12 +299,15 @@ async function compareWithPc(opts: Selection, onDetail: (d: string) => void): Pr
     if (targetDirs.has(d)) {
       for (const e of entries) if (e.dir && keepDir(e.name)) subQueue.push({ root: d, sub: e.name, depth: 1 });
     }
-    onDetail(`${++listed} / ${all.length}`);
+    listed++;
+    onDetail(t.cmpFolders(listed, all.length), listed, all.length);
   });
+  let subs = 0;
   while (subQueue.length && !stopRequested) {
     const batch = subQueue.splice(0, subQueue.length);
     await pool(batch, 4, async ({ root, sub, depth }) => {
       const entries = await again(() => Pg.list(joinPath(root, sub)));
+      onDetail(t.cmpSubfolders(++subs));
       for (const e of entries) {
         if (e.dir) {
           if (depth < 3 && keepDir(e.name)) subQueue.push({ root, sub: joinPath(sub, e.name), depth: depth + 1 });
@@ -458,17 +474,29 @@ export async function preview(opts: Selection & { password: string }): Promise<P
 }
 
 export function runBackup(opts: Selection & { password: string; onProgress: (p: Progress) => void }): Promise<BackupResult> {
+  // L'écran d'attente tout de suite, même si une vérification doit d'abord finir.
+  opts.onProgress({ ...emptyProgress('connect'), detail: longOp ? t.waitOther : t.connectTo(opts.pc.name || opts.pc.host) });
   return exclusive(() => runBackupNow(opts));
 }
 
 async function runBackupNow(
   opts: Selection & { password: string; onProgress: (p: Progress) => void },
 ): Promise<BackupResult> {
-  const { pc, lang, onProgress } = opts;
+  const { pc, lang } = opts;
+  // Chaque étape avant l'envoi s'affiche aussi dans la notification (écran éteint).
+  let shownPhase: Phase = 'connect';
+  const onProgress = (q: Progress) => {
+    opts.onProgress(q);
+    if (q.phase !== shownPhase && q.phase !== 'send' && q.phase !== 'done') {
+      shownPhase = q.phase;
+      Pg.updateTransferService(t.phase[q.phase], 0, 0, t.notifTitle);
+    }
+  };
   stopRequested = false;
   Pg.resetCancel();
   const started = Date.now();
   const p = emptyProgress('connect');
+  p.detail = t.connectTo(pc.name || pc.host);
   const errors: string[] = [];
   onProgress({ ...p });
 
@@ -477,6 +505,7 @@ async function runBackupNow(
   Pg.startTransferService(t.notifTitle, t.phase.connect, t.stop);
   let stopReason = '';
   const stopSub = Pg.addListener('onStopRequested', (e) => {
+    if (e?.owner && e.owner !== t.notifTitle) return;
     stopReason = e?.reason ?? '';
     stop();
   });
@@ -490,14 +519,25 @@ async function runBackupNow(
       t.notifProgress(p.doneFiles, p.totalFiles, humanBytes(p.speed, lang)),
       p.totalBytes ? Math.round((p.doneBytes / p.totalBytes) * 1000) : 0,
       1000,
+      t.notifTitle,
     );
   };
   let finalText = '';
   try {
     const info = await connect(pc, opts.password);
     p.phase = 'scan';
+    p.detail = undefined;
     onProgress({ ...p });
-    const cmp = await compareWithPc(opts, (detail) => onProgress({ ...p, phase: 'compare', detail }));
+    let scanned = 0;
+    const cmp = await compareWithPc(
+      opts,
+      (detail, done, total) =>
+        onProgress({ ...p, phase: 'compare', detail, stepDone: done, stepTotal: total }),
+      (n) => {
+        scanned = n;
+        onProgress({ ...p, phase: 'compare', detail: t.galleryCount(n) });
+      },
+    );
     const { index } = cmp;
     const uploads = cmp.uploads;
     // Ce qu'on apprend pendant l'envoi, enregistré par petits lots sur la dernière version.
@@ -532,13 +572,20 @@ async function runBackupNow(
     p.skipped = cmp.already;
     p.totalFiles = uploads.length;
     p.totalBytes = uploads.reduce((s, e) => s + e.item.size, 0);
+    // Les dossiers des mois, créés avant le premier envoi.
+    const newFolders = [...new Set(uploads.map((e) => e.folder))];
+    let made = 0;
+    p.phase = 'prepare';
+    p.detail = t.prepareFolders(0, newFolders.length);
+    onProgress({ ...p, stepDone: 0, stepTotal: newFolders.length });
+    await pool(newFolders, 4, async (f) => {
+      await again(() => Pg.mkdirs(joinPath(pc.folder, f)));
+      made++;
+      onProgress({ ...p, detail: t.prepareFolders(made, newFolders.length), stepDone: made, stepTotal: newFolders.length });
+    });
     p.phase = 'send';
     p.detail = undefined;
     onProgress({ ...p });
-
-    await pool([...new Set(uploads.map((e) => e.folder))], 4, async (f) => {
-      await again(() => Pg.mkdirs(joinPath(pc.folder, f)));
-    });
 
     const live = new Map<string, Live>();
     let finishedBytes = 0; // fichiers terminés (envoyés ou pas)
@@ -712,7 +759,7 @@ async function verifyNow(opts: VerifyOpts): Promise<VerifyResult> {
   Pg.resetCancel();
   // Relire des Go de vidéos prend du temps : elle aussi continue écran éteint.
   Pg.startTransferService(t.notifVerifyTitle, t.phase.connect, t.stop);
-  const stopSub = Pg.addListener('onStopRequested', () => stop());
+  const stopSub = Pg.addListener('onStopRequested', (e) => (!e?.owner || e.owner === t.notifVerifyTitle) && stop());
   Pg.holdWifi(true);
   let finalText = '';
   const p = emptyProgress('verify');
@@ -728,17 +775,26 @@ async function verifyNow(opts: VerifyOpts): Promise<VerifyResult> {
   let lastShown = 0;
   try {
     await connect(opts.pc, opts.password);
+    // Le PC a déjà calculé l'empreinte de sa copie, et on a celle de l'original prise à l'envoi :
+    // même empreinte, même taille, c'est la même photo, sans tout relire par le Wi-Fi. La liste
+    // peut quand même dater de quelques minutes : la copie doit encore être là, à la même taille
+    // (une requête par fichier, sans lecture). Sinon (pas d'empreinte, différente, copie partie
+    // ou changée), on relit la copie comme avant : jamais de conclusion sur la seule foi de la liste.
+    const listed = opts.candidates.filter((c) => {
+      const known = c.md5 ? opts.pcHashes?.get(c.path.toLowerCase()) : undefined;
+      return !!known && known.size === c.item.size && known.md5 === c.md5!.toLowerCase();
+    });
+    const trusted = new Set<FreeCandidate>();
+    if (listed.length) {
+      // Échec ou Arrêter pendant ce contrôle : rien n'est cru, tout est relu (ou arrêté) plus bas.
+      const sizes = await statInBatches(listed.map((c) => c.path), () => {}).catch(() => [] as number[]);
+      listed.forEach((c, i) => sizes[i] === c.item.size && trusted.add(c));
+    }
     await pool(opts.candidates, PARALLEL, async (c) => {
       try {
-        // Le PC a déjà calculé l'empreinte de sa copie, et on a celle de l'original prise à l'envoi :
-        // même empreinte, même taille, c'est la même photo, sans rien relire par le Wi-Fi. Sinon
-        // (pas d'empreinte, ou différente), on relit la copie comme avant : jamais de conclusion
-        // « différente » sur la seule foi de la liste.
-        const known = c.md5 ? opts.pcHashes?.get(c.path.toLowerCase()) : undefined;
-        const r =
-          known && known.size === c.item.size && known.md5 === c.md5!.toLowerCase()
-            ? { same: true, missing: false }
-            : await again(() => Pg.verify(c.item.uri, c.path, c.item.size, c.md5 ?? ''));
+        const r = trusted.has(c)
+          ? { same: true, missing: false }
+          : await again(() => Pg.verify(c.item.uri, c.path, c.item.size, c.md5 ?? ''));
         if (r.same) same.push(c);
         else if (r.missing) missing.push(c.item.name);
         else different.push(c.item.name);
@@ -761,6 +817,7 @@ async function verifyNow(opts: VerifyOpts): Promise<VerifyResult> {
           t.notifProgress(p.doneFiles, p.totalFiles, humanBytes(p.speed, phoneLang)),
           p.totalBytes ? Math.round((p.doneBytes / p.totalBytes) * 1000) : 0,
           1000,
+          t.notifVerifyTitle,
         );
       }
     });

@@ -279,7 +279,7 @@ Aucun constat ne fait supprimer une photo qui ne serait pas vraiment sur le PC :
   - sockets non liés au Wi-Fi (VPN) ;
   - ✔ `Int64(size)` sans garde ;
   - Live Photo ramenée en deux éléments ;
-  - `.part` de moins de 8 Mo orphelins sur le PC.
+  - ✔ `.part` orphelins sur le PC (tous systèmes) : la tâche du PC efface une fois par jour ceux qui n'ont pas bougé depuis 7 jours.
 - ✔ Vignettes vidéo encore lentes sur l'accueil pendant l'envoi et dans « Libérer » (`index.tsx:247`, `free.tsx:121`) : à passer aussi à `PhoneThumb`.
 - ✔ Corrigé : copie vidéo pour la télé relancée après reconnexion alors qu'on est passé à une autre vidéo.
 - ✔ Corrigé : vidéo recopiée en revenant dessus.
@@ -302,3 +302,13 @@ Aucun constat ne fait supprimer une photo qui ne serait pas vraiment sur le PC :
 - ✔ **Empreintes calculées par le PC** : la tâche « PixelGuard disque dur » écrit `.pixelguard-empreintes.txt` (MD5, taille, chemin), 4 Go ou 10 minutes au plus par passage. « Libérer de la place » ne relit plus une copie dont l'empreinte du PC est égale à celle prise à l'envoi. Sinon, ou si la liste manque, la copie est relue comme avant. Il faut relancer le fichier PixelGuard-PC sur le PC pour que la tâche se mette à jour, et seuls les PC où l'option disque dur est activée ont la tâche.
 - ✔ **Vidéo sur la télé pendant la copie** : la télé démarre dès qu'il y a assez d'avance (24 Mo ou 5 %, et une copie rapide), et lit sur le PC ce qui n'est pas encore copié.
 - ✔ **Dernière comparaison affichée à l'ouverture** : le pourcentage et ce qu'il reste à envoyer, datés (« vu il y a 2 h, vérification… »), le temps que la nouvelle comparaison se fasse.
+
+## Revue du 14/12 (après la 0.9.1)
+
+| # | Où | Problème | Correction |
+|---|---|---|---|
+| 1 ✔ | `src/engine.ts` (vérification), `src/pcTools.ts` (`readHashList`) | « Libérer » croyait la liste d'empreintes du PC sans toucher à la copie : une copie effacée ou déplacée depuis le dernier passage de la tâche (PC éteint, tâche arrêtée, dossier déplacé à la main) laissait supprimer l'original. | La liste n'est lue que si la tâche du PC a donné signe de vie depuis moins de 10 minutes, et chaque copie listée doit encore être là, à la même taille (une requête par fichier). Sinon elle est relue comme avant. README corrigé (il promettait une relecture octet par octet). |
+| 2 ✔ | `PgNativeModule.kt` (service), `ios/PgNativeModule.swift` | Un seul service de premier plan sans compteur : fermer la télé pendant une sauvegarde coupait le premier plan de la sauvegarde, et « Arrêter » dans la notification arrêtait tout. | Chaque opération tient le service sous son titre, il s'arrête avec la dernière. La notification montre celle qui avance, « Arrêter » ne vise qu'elle (`owner` dans l'événement). Même compte sur iPhone pour le temps d'arrière-plan. |
+| 3 ✔ | `TvConvert.kt`, `TvCast.kt`, `pcTools.ts` | Essai de la 0.9.1 : beaucoup de MP4 écrasés à la télé, d'autres saccadés. Seules les vidéos avec drapeau de rotation ou en HEVC étaient converties ; une vidéo rangée en hauteur sans drapeau, en 4K, à 60 images/s ou à gros débit partait telle quelle. La marge de 10 % du stockage empêchait aussi souvent la conversion, et la télé démarrait pendant la copie. | Seule une vidéo sûre part telle quelle (H.264, en largeur sans drapeau, 1080p et 30 images/s au plus, 20 Mbit/s au plus) ; tout le reste est converti en H.264 1920 × 1080 à 8 Mbit/s, 30 images/s au plus. Marge de 2 Go, copie jusqu'à 16 Go. La télé ne démarre qu'une fois la vidéo prête en entier, l'appli montre l'avancement. Conversion impossible : la vidéo part telle quelle plutôt que rien. Bouton « Lancer sans convertir » pour ne pas attendre. |
+
+Restent ouverts : les sockets iPhone non liés au Wi-Fi (VPN) et la Live Photo ramenée en deux éléments, à faire avec un iPhone sous la main pour essayer. « Arrêter » des outils du PC lève aussi le drapeau natif d'annulation des envois (`Pg.cancel` partagé).

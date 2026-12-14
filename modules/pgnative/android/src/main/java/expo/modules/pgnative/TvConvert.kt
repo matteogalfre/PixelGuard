@@ -10,17 +10,21 @@ import android.net.Uri
 import android.os.Handler
 import android.os.Looper
 import androidx.annotation.OptIn
+import androidx.media3.common.Effect
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MimeTypes
 import androidx.media3.common.util.UnstableApi
+import androidx.media3.effect.FrameDropEffect
 import androidx.media3.effect.Presentation
 import androidx.media3.transformer.Composition
+import androidx.media3.transformer.DefaultEncoderFactory
 import androidx.media3.transformer.EditedMediaItem
 import androidx.media3.transformer.Effects
 import androidx.media3.transformer.ExportException
 import androidx.media3.transformer.ExportResult
 import androidx.media3.transformer.ProgressHolder
 import androidx.media3.transformer.Transformer
+import androidx.media3.transformer.VideoEncoderSettings
 import com.hierynomus.smbj.share.DiskShare
 import java.io.File
 import java.io.FileOutputStream
@@ -31,19 +35,23 @@ import kotlin.math.max
 import kotlin.math.min
 
 /**
- * Les vidéos pour la télé. Beaucoup de vidéos de téléphone sont filmées en hauteur mais rangées
- * en largeur avec un drapeau « tourner de 90° », que la plupart des télés ignorent (l'image est
- * aplatie), et beaucoup sont en HEVC, que la lecture DLNA des télés gère mal (saccades). Ces
- * vidéos-là sont converties sur le téléphone (encodeur matériel) en H.264, 1080p au plus, l'image
- * remise droite au milieu de bandes noires : la télé la lit comme n'importe quelle vidéo.
+ * Les vidéos pour la télé. La lecture DLNA des télés est fragile : drapeau « tourner de 90° »
+ * ignoré, vidéo en hauteur étirée sur tout l'écran (image écrasée), HEVC, 4K, 60 images/s ou gros
+ * débit qui saccadent. Seule une vidéo sûre part telle quelle (H.264, en largeur sans drapeau,
+ * 1080p et 30 images/s au plus, débit modéré) ; toutes les autres sont converties sur le téléphone
+ * (encodeur matériel) en H.264 1920 × 1080, 30 images/s au plus, débit fixé, l'image droite au
+ * milieu de bandes noires. L'appli montre l'avancement en attendant : mieux vaut attendre que saccader.
  */
 @OptIn(UnstableApi::class)
 internal object TvConvert {
   /** Ce qu'on sait d'une vidéo avant de la donner à la télé. */
-  data class Probe(val rotation: Int, val mime: String, val width: Int, val height: Int, val durationMs: Long)
+  data class Probe(val rotation: Int, val mime: String, val width: Int, val height: Int, val durationMs: Long, val fps: Float)
 
-  /** Au-delà, la conversion ferait trop attendre : la vidéo part telle quelle. */
-  const val MAX_MINUTES = 20L
+  /** Débit de la vidéo convertie : fluide en Wi-Fi, net sur une télé. */
+  const val TARGET_BITRATE = 8_000_000
+
+  /** Au-delà, une vidéo H.264 pourtant au bon format est convertie quand même (saccades en Wi-Fi). */
+  private const val MAX_DIRECT_BITRATE = 20_000_000L
 
   /** Une vidéo du PC lue directement par morceaux (moov à la fin compris), sans la copier. */
   class SmbSource(private val file: com.hierynomus.smbj.share.File, private val total: Long, private val chunk: Int) : MediaDataSource() {
@@ -85,7 +93,13 @@ internal object TvConvert {
         val w = if (f.containsKey(MediaFormat.KEY_WIDTH)) f.getInteger(MediaFormat.KEY_WIDTH) else 0
         val h = if (f.containsKey(MediaFormat.KEY_HEIGHT)) f.getInteger(MediaFormat.KEY_HEIGHT) else 0
         val us = if (f.containsKey(MediaFormat.KEY_DURATION)) f.getLong(MediaFormat.KEY_DURATION) else 0L
-        return Probe(((rot % 360) + 360) % 360, mime, w, h, us / 1000)
+        // Rangé en entier ou en décimal selon les fichiers : on essaie les deux.
+        val fps = if (!f.containsKey(MediaFormat.KEY_FRAME_RATE)) 0f else try {
+          f.getInteger(MediaFormat.KEY_FRAME_RATE).toFloat()
+        } catch (_: Exception) {
+          try { f.getFloat(MediaFormat.KEY_FRAME_RATE) } catch (_: Exception) { 0f }
+        }
+        return Probe(((rot % 360) + 360) % 360, mime, w, h, us / 1000, fps)
       }
       null
     } catch (e: Exception) {
@@ -95,12 +109,27 @@ internal object TvConvert {
     }
   }
 
-  /** Tournée par un drapeau, ou en HEVC, et pas trop longue : à convertir pour la télé. */
-  fun needsConvert(p: Probe?): Boolean {
-    if (p == null) return false
-    if (p.durationMs > MAX_MINUTES * 60_000) return false
-    val hevc = p.mime.contains("hevc", true) || p.mime.contains("h265", true)
-    return p.rotation != 0 || hevc
+  /**
+   * Sûre pour la télé telle quelle : H.264, en largeur sans drapeau de rotation, 1080p et
+   * 30 images/s au plus, débit modéré. Illisible (null) : pas sûre, on tente la conversion.
+   */
+  fun tvReady(p: Probe?, size: Long): Boolean {
+    if (p == null || p.width <= 0 || p.height <= 0) return false
+    val bitrate = if (p.durationMs > 0) size * 8000 / p.durationMs else 0L
+    return p.mime.equals(MimeTypes.VIDEO_H264, true) &&
+      p.rotation == 0 && p.width >= p.height &&
+      p.width <= 1920 && p.height <= 1088 &&
+      p.fps <= 31f &&
+      bitrate <= MAX_DIRECT_BITRATE
+  }
+
+  fun needsConvert(p: Probe?, size: Long): Boolean = !tvReady(p, size)
+
+  /** Place prise par la vidéo convertie (au débit visé, avec le son et une marge). */
+  fun convertedSize(p: Probe?, size: Long): Long {
+    val ms = p?.durationMs ?: 0L
+    if (ms <= 0) return size
+    return (TARGET_BITRATE + 256_000L) * ms / 8000 * 11 / 10
   }
 
   /** Une image de la vidéo (vers 1 s), réduite à `px` au plus, en JPEG dans `out`. */
@@ -132,7 +161,7 @@ internal object TvConvert {
    * Convertit `input` (fichier ou galerie) pour la télé dans `out`. Bloque jusqu'à la fin.
    * `onProgress` : de 0 à 100. `cancelled` est regardé deux fois par seconde.
    */
-  fun convert(ctx: Context, input: Uri, out: File, cancelled: () -> Boolean, onProgress: (Int) -> Unit) {
+  fun convert(ctx: Context, input: Uri, out: File, fps: Float, cancelled: () -> Boolean, onProgress: (Int) -> Unit) {
     val main = Handler(Looper.getMainLooper())
     val done = CountDownLatch(1)
     var error: Exception? = null
@@ -142,7 +171,12 @@ internal object TvConvert {
     // celui de l'écran. Le travail lourd, lui, se fait dans ses propres fils.
     main.post {
       try {
+        // Débit fixé : sans ça l'encodeur choisit parfois très haut, et la télé saccade à nouveau.
+        val encoders = DefaultEncoderFactory.Builder(ctx)
+          .setRequestedVideoEncoderSettings(VideoEncoderSettings.Builder().setBitrate(TARGET_BITRATE).build())
+          .build()
         val t = Transformer.Builder(ctx)
+          .setEncoderFactory(encoders)
           .setVideoMimeType(MimeTypes.VIDEO_H264)
           .setAudioMimeType(MimeTypes.AUDIO_AAC)
           .addListener(object : Transformer.Listener {
@@ -157,8 +191,12 @@ internal object TvConvert {
           })
           .build()
         // 1920 × 1080, l'image entière dedans : une vidéo en hauteur arrive droite, avec des bandes.
+        // 60 images/s (ou plus) ramenées à 30 : beaucoup de télés saccadent au-delà en DLNA.
+        val effects = ArrayList<Effect>()
+        if (fps > 31f) effects.add(FrameDropEffect.createDefaultFrameDropEffect(30f))
+        effects.add(Presentation.createForWidthAndHeight(1920, 1080, Presentation.LAYOUT_SCALE_TO_FIT))
         val item = EditedMediaItem.Builder(MediaItem.fromUri(input))
-          .setEffects(Effects(listOf(), listOf(Presentation.createForWidthAndHeight(1920, 1080, Presentation.LAYOUT_SCALE_TO_FIT))))
+          .setEffects(Effects(listOf(), effects))
           .build()
         transformer = t
         t.start(item, out.absolutePath)

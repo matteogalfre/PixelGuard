@@ -103,9 +103,13 @@ export type PgApi = {
   cancel(): void;
   resetCancel(): void;
   holdWifi(on: boolean): void;
-  /** Service de premier plan : la sauvegarde continue écran éteint, avec une notification. */
+  /**
+   * Service de premier plan : la sauvegarde continue écran éteint, avec une notification. Chaque
+   * opération le tient sous son titre (plusieurs à la fois possible) ; il s'arrête avec la dernière.
+   */
   startTransferService(title: string, text: string, stopLabel: string): void;
-  updateTransferService(text: string, progress: number, max: number): void;
+  /** `title` : celui passé à startTransferService. */
+  updateTransferService(text: string, progress: number, max: number, title: string): void;
   /** `finalText` vide : la notification disparaît ; sinon elle reste avec ce texte. */
   stopTransferService(title: string, finalText: string): void;
   /** Renvoie les uri vraiment supprimées (Android : toutes ou aucune ; iPhone : photos complètes). */
@@ -139,14 +143,14 @@ export type PgApi = {
    * `have` : octets déjà copiés (une copie reprise). `buffered` à false : pas la place, lue sur le
    * PC au fil de l'eau. Une nouvelle vidéo, ou tvCancel, arrête la copie.
    */
-  tvBufferVideo?(path: string, size: number): Promise<TvMedia & { buffered: boolean; convert?: boolean; have?: number }>;
+  tvBufferVideo?(path: string, size: number, convert: boolean): Promise<TvMedia & { buffered: boolean; convert?: boolean; have?: number }>;
   tvCancel?(): void;
   /**
    * Android seulement : une vidéo du téléphone pour la télé. Tournée par un drapeau ou en HEVC, elle
    * est convertie en arrière-plan (`convert`, progression « tv » comme tvBufferVideo) ; sinon servie
    * telle quelle (`buffered` à false).
    */
-  tvBufferLocal?(uri: string, size: number): Promise<TvMedia & { buffered: boolean; convert?: boolean; have?: number }>;
+  tvBufferLocal?(uri: string, size: number, convert: boolean): Promise<TvMedia & { buffered: boolean; convert?: boolean; have?: number }>;
   /** Android seulement : l'image d'une vidéo du PC (fichier JPEG local, vers `px` pixels), ou null. */
   pcVideoThumb?(path: string, size: number, px: number): Promise<string | null>;
   /** Android seulement : pareil pour une photo ou une vidéo du téléphone (son uri de la galerie). */
@@ -160,6 +164,9 @@ export type PgApi = {
   saveText(name: string, text: string): Promise<boolean>;
   loadText(name: string): Promise<string | null>;
   addListener(event: 'onProgress', cb: (e: { id: string; bytes: number }) => void): { remove(): void };
-  /** `reason` : « user » (notification), « timeout » (6 h par jour d'Android 15), « background » (iPhone). */
-  addListener(event: 'onStopRequested', cb: (e: { reason?: string }) => void): { remove(): void };
+  /**
+   * `reason` : « user » (notification), « timeout » (6 h par jour d'Android 15), « background » (iPhone).
+   * `owner` : le titre de l'opération à arrêter (celle que montrait la notification) ; absent, toutes.
+   */
+  addListener(event: 'onStopRequested', cb: (e: { reason?: string; owner?: string | null }) => void): { remove(): void };
 };

@@ -111,7 +111,9 @@ async function soap(service: TvService, action: string, args: Record<string, str
   const res = await http(service.url, 'POST', { 'Content-Type': 'text/xml; charset="utf-8"', SOAPAction: `"${service.type}#${action}"` }, body);
   if (res.status < 200 || res.status >= 300) {
     const code = Number(tag(res.body, 'errorCode')) || null;
-    throw new TvError(`${action}${code ? ` · ${t.err.upnp[code] ?? code}` : ` · ${res.status}`}`, code);
+    // La raison en clair quand on la connaît ; sinon le détail technique, utile pour comprendre.
+    const known = code ? t.err.upnp[code] : undefined;
+    throw new TvError(known ?? `${action} · ${code ?? res.status}`, code);
   }
   return res.body;
 }

@@ -81,16 +81,13 @@ export default function Pcs() {
         );
       })}
       <MainButton label={t.addPc} kind="ghost" icon="plus" onPress={() => router.push('/pc-edit?id=new')} />
-      {tvAvailable ? (
+      {/* La télé se lance depuis l'accueil ; ici, seulement celle qui est retenue, pour l'oublier. */}
+      {tvAvailable && tv ? (
         <>
           <Text style={[ty.label, { marginTop: 8 }]}>{t.tools.tvSection}</Text>
-          <Card onPress={() => router.push('/phone-photos')} style={{ flexDirection: 'row', alignItems: 'center', gap: 14 }}>
-            <Icon name="television-play" size={24} color={C.accent} />
-            <View style={{ flex: 1, gap: 2 }}>
-              <Text style={ty.h3}>{t.tools.tvRow}</Text>
-              <Text style={ty.small} numberOfLines={2}>{tv ? t.tools.tvSaved(tv.name) : t.tools.tvRowSub}</Text>
-            </View>
-            <Icon name="chevron-right" size={22} color={C.muted} />
+          <Card style={{ flexDirection: 'row', alignItems: 'center', gap: 14 }}>
+            <Icon name="television" size={24} color={C.accent} />
+            <Text style={[ty.h3, { flex: 1 }]} numberOfLines={1}>{tv.name}</Text>
           </Card>
           {tv ? (
             <Pressable

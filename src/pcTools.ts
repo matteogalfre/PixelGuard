@@ -2,12 +2,11 @@
 // du disque dur externe, et photos ramenées sur le téléphone.
 
 import { connect } from './engine';
-import { DISK_LIST, HASH_LIST, parseHashList, type PcHash, DISK_REPORT, DISK_REQUEST, diskRequest, parseDiskList, parseDiskReport, type DiskReport } from './diskReport';
+import { DISK_LIST, HASH_LIST, parseHashList, type PcHash, DISK_REPORT, DISK_REQUEST, diskRequest, parseDiskList, parseDiskReport, watcherStale, type DiskReport } from './diskReport';
 import { fromBase64, rotationFromHead, takenFromHead, thumbnailFromHead, toBase64, utf8, utf8Encode } from './exif';
 import { forgetGallery } from './gallery';
 import {
   folderFor,
-  readyToPlay,
   groupPcFolders,
   isMediaName,
   joinPath,
@@ -44,7 +43,7 @@ function begin() {
  */
 export async function inBackground<T>(title: string, fn: () => Promise<T>): Promise<T> {
   Pg.startTransferService(title, t.tools.working, t.stop);
-  const sub = Pg.addListener('onStopRequested', () => stopTools());
+  const sub = Pg.addListener('onStopRequested', (e) => (!e?.owner || e.owner === title) && stopTools());
   Pg.holdWifi(true);
   try {
     return await fn();
@@ -354,7 +353,11 @@ async function readRemoteText(name: string): Promise<string | null> {
  * sans tâche ni liste. « Libérer de la place » s'en sert pour ne pas relire chaque copie.
  */
 export async function readHashList(pc: PcSettings, password: string): Promise<Map<string, PcHash> | null> {
-  await connect(pc, password);
+  // La liste n'est tenue à jour que tant que la tâche du PC tourne : si elle n'a pas donné signe
+  // de vie depuis 10 minutes, la liste peut dater (dossiers déplacés, copies effacées depuis), on
+  // l'ignore et chaque copie est relue comme avant.
+  const report = await readDiskReport(pc, password, true);
+  if (!report?.watcher || watcherStale(report)) return null;
   const text = await readRemoteText(HASH_LIST);
   return text == null ? null : parseHashList(text);
 }
@@ -556,9 +559,8 @@ export async function prepareForTv(pc: PcSettings, password: string, f: PcFile) 
 }
 
 /**
- * Une vidéo du PC pour la télé : le téléphone la copie en arrière-plan (lue au fil de l'eau sur le
- * PC, elle saccadait) et rend la main dès qu'assez est arrivé (readyToPlay). La télé lit la copie,
- * et le PC pour ce qui n'est pas encore arrivé. `onProgress` : octets déjà copiés.
+ * Une vidéo du PC pour la télé : le téléphone la copie en entier (lue au fil de l'eau sur le PC,
+ * elle saccadait), et la convertit si elle n'est pas sûre pour la télé. `onProgress` : octets.
  */
 type Buffered = Awaited<ReturnType<NonNullable<typeof Pg.tvBufferVideo>>>;
 
@@ -566,26 +568,19 @@ type Buffered = Awaited<ReturnType<NonNullable<typeof Pg.tvBufferVideo>>>;
 export type TvVideo = Buffered;
 
 /**
- * Attend qu'une vidéo lancée par `start` (copie ou conversion en arrière-plan) puisse aller sur la
- * télé. Copie simple : dès qu'il y a assez d'avance (readyToPlay). Conversion : une fois finie, le
- * fichier converti n'existe pas avant. `onProgress` : octets (ramenés à `size`).
+ * Attend qu'une vidéo lancée par `start` (copie ou conversion en arrière-plan) soit prête en
+ * entier avant d'aller sur la télé : lancée pendant la copie, la télé rattrapait la copie et
+ * saccadait. On attend avec l'avancement à l'écran. `onProgress` : octets (ramenés à `size`).
  */
 async function waitForTv(start: () => Promise<Buffered>, size: number, onProgress: (bytes: number, convert: boolean) => void, wanted: () => boolean): Promise<Buffered> {
   let have = 0;
   let failed = false;
   let wake: (() => void) | null = null;
-  const started = Date.now();
-  let firstAt = -1;
-  let firstBytes = 0;
   let convert = false;
   const sub = Pg.addListener('onProgress', (e) => {
     if (e.id !== 'tv') return;
     if (e.bytes < 0) failed = true;
     else {
-      if (firstAt < 0) {
-        firstAt = Date.now();
-        firstBytes = e.bytes;
-      }
       have = Math.max(have, e.bytes);
       onProgress(have, convert);
     }
@@ -601,13 +596,6 @@ async function waitForTv(start: () => Promise<Buffered>, size: number, onProgres
       if (failed) throw Object.assign(new Error(r.convert ? t.err.tvConvert : t.err.tvCopy), { code: 'TV_COPY' });
       if (!wanted()) throw Object.assign(new Error(t.stopped), { code: 'CANCELLED' });
       if (have >= size) return r;
-      if (!r.convert) {
-        const secs = firstAt >= 0 ? (Date.now() - firstAt) / 1000 : 0;
-        const rate = secs >= 1 ? (have - firstBytes) / secs : 0;
-        if (readyToPlay(have, size, rate)) return r;
-        // Rien ne bouge depuis 30 s : on lance quand même, la télé lira le reste sur le PC.
-        if (Date.now() - started > 30_000 && have > 0) return r;
-      }
       await new Promise<void>((resolve) => {
         wake = resolve;
         setTimeout(resolve, 500);
@@ -623,19 +611,19 @@ async function waitForTv(start: () => Promise<Buffered>, size: number, onProgres
  * Une vidéo du PC pour la télé : copiée en arrière-plan (lue au fil de l'eau sur le PC, elle
  * saccadait), et convertie si la télé l'afficherait mal (tournée par un drapeau, HEVC).
  */
-export async function bufferVideoForTv(pc: PcSettings, password: string, f: PcFile, onProgress: (bytes: number, convert: boolean) => void, wanted: () => boolean = () => true): Promise<Buffered> {
+export async function bufferVideoForTv(pc: PcSettings, password: string, f: PcFile, onProgress: (bytes: number, convert: boolean) => void, wanted: () => boolean = () => true, convert = true): Promise<Buffered> {
   const buffer = Pg.tvBufferVideo;
   if (!buffer) return { ...(await prepareForTv(pc, password, f)), buffered: false };
   return waitForTv(
     async () => {
       try {
-        return await buffer(f.path, f.size);
+        return await buffer(f.path, f.size, convert);
       } catch (e) {
         if (errorCode(e) !== 'NOT_CONNECTED' && errorCode(e) !== 'CONNECTION') throw e;
         await connect(pc, password);
         // Passé à une autre vidéo pendant la reconnexion : ne pas relancer celle-ci, elle arrêterait l'autre.
         if (!wanted()) throw Object.assign(new Error(t.stopped), { code: 'CANCELLED' });
-        return buffer(f.path, f.size);
+        return buffer(f.path, f.size, convert);
       }
     },
     f.size,
@@ -645,10 +633,10 @@ export async function bufferVideoForTv(pc: PcSettings, password: string, f: PcFi
 }
 
 /** Une vidéo du téléphone pour la télé : convertie si la télé l'afficherait mal, sinon telle quelle. */
-export function bufferPhoneVideoForTv(uri: string, size: number, onProgress: (bytes: number, convert: boolean) => void, wanted: () => boolean): Promise<Buffered> {
+export function bufferPhoneVideoForTv(uri: string, size: number, onProgress: (bytes: number, convert: boolean) => void, wanted: () => boolean, convert = true): Promise<Buffered> {
   const buffer = Pg.tvBufferLocal;
   if (!buffer) throw Object.assign(new Error(t.err.unsupported), { code: 'UNSUPPORTED' });
-  return waitForTv(() => buffer(uri, size), size, onProgress, wanted);
+  return waitForTv(() => buffer(uri, size, convert), size, onProgress, wanted);
 }
 
 /** L'image d'une vidéo du PC (lue sur le PC, gardée en cache), ou null. */

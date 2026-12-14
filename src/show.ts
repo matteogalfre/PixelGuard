@@ -44,11 +44,12 @@ export async function prepareItem(pc: PcSettings, password: string, it: ShowItem
  * Une vidéo (du PC ou du téléphone) prête pour la télé : copiée et, si la télé l'afficherait mal
  * (tournée, HEVC), convertie. `onProgress` : de 0 à 1, et si c'est une conversion.
  */
-export async function bufferForTv(pc: PcSettings, password: string, it: ShowItem, onProgress: (ratio: number, convert: boolean) => void, wanted: () => boolean): Promise<Prepared> {
+/** `convert` à false : jamais convertie (on a choisi de ne pas attendre la conversion). */
+export async function bufferForTv(pc: PcSettings, password: string, it: ShowItem, onProgress: (ratio: number, convert: boolean) => void, wanted: () => boolean, convert = true): Promise<Prepared> {
   const ratio = (bytes: number, convert: boolean) => onProgress(it.size ? Math.min(1, bytes / it.size) : 0, convert);
   const r = it.phone
-    ? await bufferPhoneVideoForTv(it.phone, it.size, ratio, wanted)
-    : await bufferVideoForTv(pc, password, it.pc as PcFile, ratio, wanted);
+    ? await bufferPhoneVideoForTv(it.phone, it.size, ratio, wanted, convert)
+    : await bufferVideoForTv(pc, password, it.pc as PcFile, ratio, wanted, convert);
   // Convertie : sa taille finale n'est pas celle de l'original ; la télé la lira dans la réponse.
   return { uri: r.uri, token: r.token, mime: r.mime, size: r.convert ? 0 : r.size };
 }

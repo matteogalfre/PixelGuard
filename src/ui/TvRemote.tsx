@@ -61,6 +61,9 @@ export function TvRemote({ items, start, startOnTv, title, onClose }: { items: S
   const strip = useRef<FlatList<ShowItem>>(null);
   const mounted = useRef(true);
   const swipe = useRef<{ x: number; y: number } | null>(null);
+  // Vidéos qu'on a choisi de lancer sans attendre leur conversion (id), et de quoi relancer.
+  const asIs = useRef(new Set<string>());
+  const [retry, setRetry] = useState(0);
   // Tant qu'une télé est branchée : Wi-Fi tenu et service de premier plan (Android), pour que la
   // télé continue d'être servie écran éteint ou appli en arrière-plan. Pris une fois, rendu une fois.
   const holding = useRef(false);
@@ -131,6 +134,7 @@ export function TvRemote({ items, start, startOnTv, title, onClose }: { items: S
             setConverting(convert);
           },
           () => alive,
+          !asIs.current.has(f.id),
         );
         if (alive) setLoading(null);
       } else p = await prepare(index);
@@ -165,7 +169,7 @@ export function TvRemote({ items, start, startOnTv, title, onClose }: { items: S
       if (buffering) Pg.tvCancel?.();
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [index, device, base, items, prepare, ahead]);
+  }, [index, device, base, items, prepare, ahead, retry]);
 
   const go = useCallback(
     (i: number) => {
@@ -245,7 +249,7 @@ export function TvRemote({ items, start, startOnTv, title, onClose }: { items: S
     activateKeepAwakeAsync('pixelguard-tv').catch(() => {});
     if (startOnTv && tvAvailable) findTv(false);
     // « Arrêter » dans la notification : la télé s'arrête, on reste sur le téléphone.
-    const sub = Pg.addListener('onStopRequested', () => leaveRef.current());
+    const sub = Pg.addListener('onStopRequested', (e) => (!e?.owner || e.owner === t.tools.tvNotifTitle) && leaveRef.current());
     return () => {
       mounted.current = false;
       sub.remove();
@@ -371,6 +375,22 @@ export function TvRemote({ items, start, startOnTv, title, onClose }: { items: S
             <View style={{ gap: 6 }} accessible accessibilityLabel={(converting ? t.tools.tvConverting : t.tools.tvLoadingVideo)(Math.floor(loading * 100))}>
               <Bar value={loading} height={6} />
               <Text style={[ty.small, { textAlign: 'center' }]}>{converting ? t.tools.tvConvertHint : t.tools.tvLoadingHint}</Text>
+              {converting ? (
+                <>
+                  <MainButton
+                    kind="ghost"
+                    icon="play-outline"
+                    label={t.tools.tvAsIs}
+                    onPress={() => {
+                      tap();
+                      asIs.current.add(items[index].id);
+                      setConverting(false);
+                      setRetry((n) => n + 1);
+                    }}
+                  />
+                  <Text style={[ty.hint, { textAlign: 'center' }]}>{t.tools.tvAsIsHint}</Text>
+                </>
+              ) : null}
             </View>
           ) : video && phase === 'on' ? (
             <Text style={[ty.small, { textAlign: 'center' }]}>{t.tools.tvVideo}</Text>

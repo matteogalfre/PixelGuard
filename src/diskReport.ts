@@ -5,7 +5,7 @@
 export type ExternalDrive = { letter: string; label: string; size: number; free: number; folders: string[] };
 
 /** Ce que la tâche a fait de la dernière demande du téléphone. */
-export type RequestOutcome = '' | 'set' | 'stopped' | 'no-drive' | 'bad-folder' | 'invalid';
+export type RequestOutcome = '' | 'set' | 'stopped' | 'paused' | 'resumed' | 'no-drive' | 'bad-folder' | 'invalid';
 
 /** Le bilan que la tâche « PixelGuard disque dur » laisse sur le PC (voir PixelGuard-PC.cmd). */
 export type DiskReport = {
@@ -22,6 +22,8 @@ export type DiskReport = {
   lastSync: string;
   /** Copie en cours : `verified` fichiers copiés (phase « copy ») puis relus (« verify ») sur `todo`. */
   syncing: boolean;
+  /** « PC seulement » : plus rien n'est copié sur le disque (null : tâche trop ancienne pour le savoir). */
+  paused: boolean | null;
   phase: '' | 'copy' | 'verify';
   todo: number;
   verified: number;
@@ -58,7 +60,7 @@ export const DISK_REQUEST = '.pixelguard-disque-demande.json';
 /** Les fichiers du PC qui sont aussi sur le disque, un chemin par ligne (écrit par la tâche). */
 export const DISK_LIST = '.pixelguard-disque-liste.txt';
 
-const OUTCOMES: RequestOutcome[] = ['set', 'stopped', 'no-drive', 'bad-folder', 'invalid'];
+const OUTCOMES: RequestOutcome[] = ['set', 'stopped', 'paused', 'resumed', 'no-drive', 'bad-folder', 'invalid'];
 
 export function parseDiskReport(text: string): DiskReport | null {
   try {
@@ -89,6 +91,7 @@ export function parseDiskReport(text: string): DiskReport | null {
       label: String(j.label ?? ''),
       path: String(j.path ?? ''),
       present: !!j.present,
+      paused: typeof j.paused === 'boolean' ? j.paused : null,
       lastSeen: String(j.lastSeen ?? ''),
       lastSync: String(j.lastSync ?? ''),
       syncing: !!j.syncing,
@@ -132,7 +135,7 @@ export function cleanDiskFolder(input: string): string | null {
 }
 
 /** La demande que le téléphone dépose pour la tâche du PC. */
-export function diskRequest(r: { action: 'stop' } | { action: 'set'; letter: string; label: string; folder: string }): string {
+export function diskRequest(r: { action: 'stop' } | { action: 'pause' } | { action: 'resume' } | { action: 'set'; letter: string; label: string; folder: string }): string {
   return JSON.stringify({ ...r, at: new Date().toISOString() });
 }
 

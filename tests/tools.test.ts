@@ -222,3 +222,11 @@ test('empreintes du PC : lignes valides gardées, le reste ignoré', () => {
   assert.deepEqual(m.get('2026 novembre/a.jpg'), { md5, size: 5 });
   assert.deepEqual(m.get('2026 novembre/b.jpg'), { md5, size: 12 });
 });
+
+test('disque dur en pause : connu seulement avec une tâche du PC assez récente', () => {
+  const base = { version: 2, watcher: true, checkedAt: new Date().toISOString(), configured: true };
+  assert.equal(parseDiskReport(JSON.stringify({ ...base, paused: true }))?.paused, true);
+  assert.equal(parseDiskReport(JSON.stringify({ ...base, paused: false }))?.paused, false);
+  assert.equal(parseDiskReport(JSON.stringify(base))?.paused, null, 'ancienne tâche : on ne propose pas le choix');
+  assert.equal(parseDiskReport(JSON.stringify({ ...base, request: 'paused' }))?.request, 'paused');
+});

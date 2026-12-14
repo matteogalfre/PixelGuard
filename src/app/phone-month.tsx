@@ -57,7 +57,7 @@ export default function PhoneMonth() {
         windowSize={5}
         ListHeaderComponent={
           <View style={{ gap: 16, marginBottom: 8 }}>
-            <Header title={key ? shortMonth(key) : t.tools.phonePhotos} subtitle={media ? t.tools.photosCount(media.length) : undefined} />
+            <Header title={key ? shortMonth(key) : t.tools.photosHub} subtitle={media ? t.tools.photosCount(media.length) : undefined} />
             {error ? <Text style={[ty.small, { color: C.danger }]}>{error}</Text> : null}
             {!media && !error ? <Text style={ty.small}>…</Text> : null}
           </View>
