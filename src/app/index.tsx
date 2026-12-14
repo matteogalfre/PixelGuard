@@ -468,7 +468,8 @@ export default function Home() {
         disabled={configured && chosen.length === 0}
       />
 
-      {configured ? (
+      {/* PC hors ligne : c'est déjà dit sous l'anneau, la carte de comparaison n'aurait rien d'autre à dire. */}
+      {configured && online !== false ? (
         <Card>
           <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' }}>
             <Text style={ty.label}>{t.cmpTitle}</Text>
@@ -479,9 +480,8 @@ export default function Home() {
               </Pressable>
             ) : null}
           </View>
-          {online === false ? <Text style={ty.small}>{t.cmpOffline}</Text> : null}
           {cmpState === 'error' ? <Text style={[ty.small, { color: C.danger }]}>{t.cmpFailed(cmpError)}</Text> : null}
-          {cmp && online !== false ? (
+          {cmp ? (
             <View style={{ gap: 10 }}>
               <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
                 <Icon name="check-circle" size={18} color={C.ok} />
