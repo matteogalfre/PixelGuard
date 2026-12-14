@@ -10,14 +10,14 @@ import { spaceProblem } from '../diskReport';
 import { readDiskReport, requestDisk, type DiskReport } from '../pcTools';
 import { diskLine } from '../ui/diskLine';
 import { ago, lang, periodLabel, t } from '../i18n';
-import { folderFor, humanBytes, humanDuration, typicalRate } from '../logic';
+import { folderFor, humanBytes, humanDuration, joinPath, typicalRate } from '../logic';
 import { errorCode, errorMessage, isDemo, Pg } from '../native';
 import { loadSnapshot, saveSnapshot, type Snapshot } from '../store';
 import { useApp } from '../state';
 import { tvAvailable } from '../tv';
 import { PhoneThumb } from '../ui/ItemThumb';
 import { Logo } from '../ui/Logo';
-import { Bar, C, Card, DoneCheck, Dot, F, Icon, IconButton, MainButton, Ring, Screen, Sparkline, success, t as ty, tap } from '../ui/kit';
+import { Bar, C, Card, DoneCheck, Dot, F, Icon, IconButton, MainButton, Ring, Screen, Segmented, Sparkline, success, t as ty, tap, Thumb } from '../ui/kit';
 
 /** Libère l'écran allumé, sans planter s'il n'avait pas pu être activé. */
 function releaseAwake(tag: string) {
@@ -180,6 +180,7 @@ export default function Home() {
   const chosen = albums.filter((a) => selected.includes(a.id));
   const toSend = cmp ? cmp.missing.filter((m) => !excluded.has(m.id)) : [];
   const toSendBytes = toSend.reduce((n, m) => n + m.size, 0);
+  const isCustom = !['all', 'thisMonth', 'lastMonth'].includes(app.period.kind);
   const disk = { report: diskReport, ...diskLine(diskReport) };
   // Un disque dur réglé, et une tâche du PC assez récente pour la pause : on peut choisir.
   const destKnown = !!diskReport?.configured && diskReport.paused != null;
@@ -342,7 +343,7 @@ export default function Home() {
   const etaSeconds = cmp && toSend.length ? toSendBytes / (measuredRate ?? 25e6) : 0;
 
   const sample = stats?.samples[0] ?? { name: '20261125_093012.jpg', taken: 0, modified: 0, bucketName: 'Camera', video: false };
-  const sortingFolder = (folderFor(sample, app.sorting, pc.lang ?? lang) || pc.folder || pc.share || 'PixelGuard').replace(/\//g, ' › ');
+  const sortingExample = joinPath(pc.share || 'PixelGuard', pc.folder, folderFor(sample, app.sorting, pc.lang ?? lang), sample.name).replace(/\//g, ' › ');
 
   return (
     <Screen>
@@ -398,27 +399,66 @@ export default function Home() {
         </Card>
       ) : null}
 
-      {/* Ce qui part et où : une seule carte, une ligne par réglage. */}
-      <Card style={{ paddingVertical: 4, paddingHorizontal: 0, gap: 0 }}>
-        <SetupRow
-          icon="monitor"
-          label={t.rowPc}
-          value={configured ? pc.name || pc.host : t.noPc}
-          dot={configured ? (online == null ? C.faint : online ? C.ok : C.danger) : undefined}
-          onPress={() => router.push('/pc')}
-        />
-        <SetupRow
-          icon="image-multiple-outline"
-          label={t.rowAlbums}
-          value={chosen.length ? `${t.albumsCount(chosen.length)} · ${t.kinds[app.kinds]}` : t.noAlbum}
-          onPress={() => router.push('/albums')}
-        />
-        <SetupRow icon="calendar-range" label={t.rowPeriod} value={periodLabel(app.period)} onPress={() => router.push('/period')} />
-        <SetupRow icon="file-tree-outline" label={t.rowSorting} value={sortingFolder} onPress={() => router.push('/sorting')} last={!destKnown} />
-        {destKnown ? (
-          <SetupRow icon="harddisk" label={t.rowDest} value={destPaused ? t.destPc : t.destBoth} onPress={pickDest} last />
-        ) : null}
+      <View style={{ flexDirection: 'row', gap: 12 }}>
+        <Card style={{ flex: 1 }} onPress={() => router.push('/pc')}>
+          <Icon name="monitor" size={22} color={C.accent} />
+          <Text style={ty.h3} numberOfLines={1}>{configured ? pc.name || pc.host : t.noPc}</Text>
+          {configured ? (
+            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+              <Dot color={online == null ? C.faint : online ? C.ok : C.danger} />
+              <Text style={ty.small} numberOfLines={1}>
+                {online == null ? '…' : online ? t.online : t.offline} · {pc.share}
+              </Text>
+            </View>
+          ) : null}
+        </Card>
+        <Card style={{ flex: 1 }} onPress={() => router.push('/albums')}>
+          <View style={{ flexDirection: 'row', height: 22 }}>
+            {chosen.slice(0, 4).map((a, i) => (
+              <Thumb key={a.id} uri={a.cover} size={22} radius={11} style={{ marginLeft: i ? -6 : 0, borderWidth: 1.5, borderColor: C.bg }} />
+            ))}
+            {chosen.length === 0 ? <Icon name="image-multiple-outline" size={22} color={C.accent} /> : null}
+          </View>
+          <Text style={ty.h3}>{t.sources}</Text>
+          <Text style={ty.small} numberOfLines={1}>
+            {chosen.length ? `${t.albumsCount(chosen.length)} · ${t.kinds[app.kinds]}` : t.noAlbum}
+          </Text>
+        </Card>
+      </View>
+
+      <Card onPress={() => router.push('/sorting')} style={{ flexDirection: 'row', alignItems: 'center', gap: 14 }}>
+        <Icon name="file-tree-outline" size={24} color={C.accent} />
+        <View style={{ flex: 1, gap: 2 }}>
+          <Text style={ty.h3}>{t.sortingRow}</Text>
+          <Text style={ty.mono} numberOfLines={1}>{sortingExample}</Text>
+        </View>
+        <Icon name="chevron-right" size={22} color={C.muted} />
       </Card>
+
+      {destKnown ? (
+        // Un disque dur réglé sur ce PC : la sauvegarde y est aussi copiée, ou reste sur le PC.
+        <Card onPress={pickDest} style={{ flexDirection: 'row', alignItems: 'center', gap: 14 }}>
+          <Icon name="harddisk" size={24} color={C.accent} />
+          <View style={{ flex: 1, gap: 2 }}>
+            <Text style={ty.h3}>{t.rowDest}</Text>
+            <Text style={ty.small} numberOfLines={1}>{destPaused ? t.destPc : t.destBoth}</Text>
+          </View>
+          <Icon name="chevron-right" size={22} color={C.muted} />
+        </Card>
+      ) : null}
+
+      <Segmented<string>
+        options={[
+          ...(['all', 'thisMonth', 'lastMonth'] as const).map((k) => ({ value: k, label: t.periods[k] })),
+          { value: 'custom', label: isCustom ? periodLabel(app.period) : t.custom },
+        ]}
+        value={isCustom ? 'custom' : app.period.kind}
+        onChange={(k) => {
+          if (k === 'all' || k === 'thisMonth' || k === 'lastMonth') app.setPeriod({ kind: k });
+          else router.push('/period');
+        }}
+      />
+
 
       <MainButton
         label={!configured ? t.noPc : cmp ? (toSend.length ? t.backupN(toSend.length) : t.checkAgain) : t.backup}
@@ -569,32 +609,5 @@ function BackupSteps({ progress }: { progress: Progress }) {
         );
       })}
     </Card>
-  );
-}
-
-/** Une ligne de la carte des réglages : ce que c'est, ce qui est choisi, et on touche pour changer. */
-function SetupRow({ icon, label, value, dot, onPress, last }: { icon: React.ComponentProps<typeof Icon>['name']; label: string; value: string; dot?: string; onPress: () => void; last?: boolean }) {
-  return (
-    <Pressable
-      onPress={() => {
-        tap();
-        onPress();
-      }}
-      accessibilityRole="button"
-      accessibilityLabel={`${label} : ${value}`}
-      style={({ pressed }) => ({
-        flexDirection: 'row', alignItems: 'center', gap: 12, minHeight: 52, paddingHorizontal: 16,
-        backgroundColor: pressed ? C.surfaceHi : 'transparent',
-        borderBottomWidth: last ? 0 : 1, borderBottomColor: C.line,
-      })}
-    >
-      <Icon name={icon} size={20} color={C.accent} />
-      <Text style={ty.body}>{label}</Text>
-      <View style={{ flex: 1, flexDirection: 'row', alignItems: 'center', justifyContent: 'flex-end', gap: 6 }}>
-        {dot ? <Dot color={dot} /> : null}
-        <Text style={[ty.small, { flexShrink: 1, textAlign: 'right' }]} numberOfLines={1}>{value}</Text>
-      </View>
-      <Icon name="chevron-right" size={20} color={C.muted} />
-    </Pressable>
   );
 }

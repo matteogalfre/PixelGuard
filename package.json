@@ -1,6 +1,6 @@
 {
   "name": "pixelguard-mobile",
-  "version": "0.9.2",
+  "version": "0.9.3",
   "main": "expo-router/entry",
   "dependencies": {
     "@expo-google-fonts/inter": "^0.4.2",
