@@ -5,7 +5,10 @@
 export type ExternalDrive = { letter: string; label: string; size: number; free: number; folders: string[] };
 
 /** Ce que la tâche a fait de la dernière demande du téléphone. */
-export type RequestOutcome = '' | 'set' | 'stopped' | 'paused' | 'resumed' | 'no-drive' | 'bad-folder' | 'invalid';
+export type RequestOutcome = '' | 'set' | 'stopped' | 'paused' | 'resumed' | 'diskonly' | 'no-drive' | 'bad-folder' | 'invalid';
+
+/** Où va la sauvegarde : PC et disque dur, PC seulement, ou disque dur seulement (le PC sert d'attente). */
+export type DiskMode = 'both' | 'pc' | 'disk';
 
 /** Le bilan que la tâche « PixelGuard disque dur » laisse sur le PC (voir PixelGuard-PC.cmd). */
 export type DiskReport = {
@@ -24,6 +27,8 @@ export type DiskReport = {
   syncing: boolean;
   /** « PC seulement » : plus rien n'est copié sur le disque (null : tâche trop ancienne pour le savoir). */
   paused: boolean | null;
+  /** Où va la sauvegarde (null : tâche d'avant la 0.9.5, qui ne connaît que la pause). */
+  mode: DiskMode | null;
   phase: '' | 'copy' | 'verify';
   todo: number;
   verified: number;
@@ -60,7 +65,7 @@ export const DISK_REQUEST = '.pixelguard-disque-demande.json';
 /** Les fichiers du PC qui sont aussi sur le disque, un chemin par ligne (écrit par la tâche). */
 export const DISK_LIST = '.pixelguard-disque-liste.txt';
 
-const OUTCOMES: RequestOutcome[] = ['set', 'stopped', 'paused', 'resumed', 'no-drive', 'bad-folder', 'invalid'];
+const OUTCOMES: RequestOutcome[] = ['set', 'stopped', 'paused', 'resumed', 'diskonly', 'no-drive', 'bad-folder', 'invalid'];
 
 export function parseDiskReport(text: string): DiskReport | null {
   try {
@@ -92,6 +97,7 @@ export function parseDiskReport(text: string): DiskReport | null {
       path: String(j.path ?? ''),
       present: !!j.present,
       paused: typeof j.paused === 'boolean' ? j.paused : null,
+      mode: j.mode === 'both' || j.mode === 'pc' || j.mode === 'disk' ? j.mode : null,
       lastSeen: String(j.lastSeen ?? ''),
       lastSync: String(j.lastSync ?? ''),
       syncing: !!j.syncing,
@@ -135,12 +141,20 @@ export function cleanDiskFolder(input: string): string | null {
 }
 
 /** La demande que le téléphone dépose pour la tâche du PC. */
-export function diskRequest(r: { action: 'stop' } | { action: 'pause' } | { action: 'resume' } | { action: 'set'; letter: string; label: string; folder: string }): string {
+export function diskRequest(
+  r: { action: 'stop' } | { action: 'pause' } | { action: 'resume' } | { action: 'mode'; mode: DiskMode } | { action: 'set'; letter: string; label: string; folder: string },
+): string {
   return JSON.stringify({ ...r, at: new Date().toISOString() });
 }
 
 /** Les empreintes calculées par le PC (tâche PixelGuard) : « md5 <tab> taille <tab> chemin » par ligne. */
 export const HASH_LIST = '.pixelguard-empreintes.txt';
+
+/**
+ * Les fichiers qui ne sont plus que sur le disque dur (« disque dur seulement ») : même format que
+ * les empreintes. Chaque copie y a été relue et comparée (MD5) avant d'être retirée du PC.
+ */
+export const SOLO_LIST = '.pixelguard-disque-seul.txt';
 
 export type PcHash = { md5: string; size: number };
 

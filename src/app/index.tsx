@@ -7,7 +7,7 @@ import { ActivityIndicator, Alert, Platform, Pressable, Text, View } from 'react
 
 import { BACKUP_STEPS, preview, relocate, runBackup, stop, type BackupResult, type Progress } from '../engine';
 import { spaceProblem } from '../diskReport';
-import { readDiskReport, requestDisk, type DiskReport } from '../pcTools';
+import { readDiskReport, shownMode, type DiskReport } from '../pcTools';
 import { diskLine } from '../ui/diskLine';
 import { ago, lang, periodLabel, t } from '../i18n';
 import { folderFor, humanBytes, humanDuration, joinPath, typicalRate } from '../logic';
@@ -57,12 +57,9 @@ export default function Home() {
   const cmpRun = useRef(0);
   const configured = !!(pc.host && pc.share);
   const [diskReport, setDiskReport] = useState<DiskReport | null>(null);
-  // Le choix « PC seulement » / « PC et disque dur » qu'on vient de faire, le temps que la tâche
-  // du PC le prenne en compte (elle passe chaque minute).
-  const [pausedWanted, setPausedWanted] = useState<boolean | null>(null);
-  useEffect(() => {
-    if (pausedWanted != null && diskReport?.paused === pausedWanted) setPausedWanted(null);
-  }, [diskReport, pausedWanted]);
+  // Retour de l'écran « Où va la sauvegarde » : le choix fait là-bas s'affiche tout de suite.
+  const [, setFocusTick] = useState(0);
+  useFocusEffect(useCallback(() => setFocusTick((n) => n + 1), []));
   // La dernière comparaison retenue : ses chiffres s'affichent dès l'ouverture, avant la nouvelle.
   const [snapshot, setSnapshot] = useState<Snapshot | null>(null);
   useEffect(() => {
@@ -182,23 +179,9 @@ export default function Home() {
   const toSendBytes = toSend.reduce((n, m) => n + m.size, 0);
   const isCustom = !['all', 'thisMonth', 'lastMonth'].includes(app.period.kind);
   const disk = { report: diskReport, ...diskLine(diskReport) };
-  // Un disque dur réglé, et une tâche du PC assez récente pour la pause : on peut choisir.
+  // Un disque dur réglé, et une tâche du PC assez récente pour connaître le choix.
   const destKnown = !!diskReport?.configured && diskReport.paused != null;
-  const destPaused = pausedWanted ?? diskReport?.paused ?? false;
-  function pickDest() {
-    Alert.alert(t.destTitle, t.destText, [
-      { text: t.cancel, style: 'cancel' },
-      ...[false, true].map((paused) => ({
-        text: paused ? t.destPc : t.destBoth,
-        onPress: () => {
-          if (paused === destPaused) return;
-          requestDisk(pc, app.password, { action: paused ? 'pause' : 'resume' })
-            .then(() => setPausedWanted(paused))
-            .catch((e) => Alert.alert('PixelGuard', errorMessage(e)));
-        },
-      })),
-    ]);
-  }
+  const destMode = diskReport && destKnown ? shownMode(diskReport) : 'both';
   const space = cmp ? spaceProblem(toSendBytes, cmp.space.free, cmp.space.total) : null;
 
   async function backup() {
@@ -437,11 +420,11 @@ export default function Home() {
 
       {destKnown ? (
         // Un disque dur réglé sur ce PC : la sauvegarde y est aussi copiée, ou reste sur le PC.
-        <Card onPress={pickDest} style={{ flexDirection: 'row', alignItems: 'center', gap: 14 }}>
+        <Card onPress={() => router.push('/dest')} style={{ flexDirection: 'row', alignItems: 'center', gap: 14 }}>
           <Icon name="harddisk" size={24} color={C.accent} />
           <View style={{ flex: 1, gap: 2 }}>
             <Text style={ty.h3}>{t.rowDest}</Text>
-            <Text style={ty.small} numberOfLines={1}>{destPaused ? t.destPc : t.destBoth}</Text>
+            <Text style={ty.small} numberOfLines={1}>{t.destModes[destMode][0]}</Text>
           </View>
           <Icon name="chevron-right" size={22} color={C.muted} />
         </Card>

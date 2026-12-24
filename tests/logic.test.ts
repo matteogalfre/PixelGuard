@@ -28,6 +28,7 @@ import {
   splitExt,
   yearMonthFromName,
   yearMonthOf,
+  placeInDirs,
 } from '../src/logic.ts';
 
 test('dossier du mois comme PixelGuard', () => {
@@ -265,3 +266,15 @@ test("PC qui change d'adresse : retrouvé par son nom, jamais deviné", () => {
   assert.equal(movedTo(found, '192.168.1.20', 'AUTRE'), null);
 });
 
+
+test('fichier plus que sur le disque : rangé dans son dossier du PC', () => {
+  const dirs = ['PixelGuard/2026 Novembre', 'PixelGuard/2026 Octobre', 'PixelGuard/Ancien'];
+  const deep = new Set(['PixelGuard/2026 Novembre']);
+  assert.deepEqual(placeInDirs('pixelguard/2026 novembre/img_1.jpg', dirs, deep), { root: 'PixelGuard/2026 Novembre', name: 'img_1.jpg', sub: undefined });
+  assert.deepEqual(placeInDirs('pixelguard/2026 novembre/la réunion/img_2.jpg', dirs, deep), {
+    root: 'PixelGuard/2026 Novembre', name: 'img_2.jpg', sub: 'la réunion',
+  });
+  assert.equal(placeInDirs('pixelguard/ancien/sous/img_3.jpg', dirs, deep), null, 'sous-dossier d\'un dossier non visé');
+  assert.equal(placeInDirs('pixelguard/2026 novembre2/img_4.jpg', dirs, deep), null, 'pas un faux préfixe');
+  assert.deepEqual(placeInDirs('img_5.jpg', [''], new Set()), { root: '', name: 'img_5.jpg', sub: undefined }, 'racine du partage');
+});

@@ -1,4 +1,5 @@
 import {
+  placeInDirs,
   addPresent,
   addToFolder,
   canRelocate,
@@ -25,6 +26,8 @@ import {
   type Period,
   type Sorting,
 } from './logic';
+import { parseHashList, SOLO_LIST, type PcHash } from './diskReport';
+import { fromBase64, utf8 } from './exif';
 import { galleryMedia } from './gallery';
 import { lang as phoneLang, t } from './i18n';
 import { errorCode, errorMessage, Pg, type LoginInfo, type MediaItem } from './native';
@@ -323,6 +326,13 @@ async function compareWithPc(opts: Selection, onDetail: Detail, onScanned?: (cou
     const st = states.get(root);
     if (st) addPresent(st, f);
   }
+  // « Disque dur seulement » : ce que le PC a copié, vérifié puis retiré compte comme sauvegardé.
+  const solo = await readSoloList().catch(() => null);
+  solo?.forEach((h, path) => {
+    const at = placeInDirs(path, dirs, targetDirs);
+    const st = at && states.get(at.root);
+    if (st) addPresent(st, { name: at.name, size: h.size, sub: at.sub });
+  });
   const before = new Map<string, number>();
   for (const f of targets) before.set(joinPath(pc.folder, f), states.get(joinPath(pc.folder, f))?.names.size ?? 0);
 
@@ -428,6 +438,41 @@ async function compareWithPc(opts: Selection, onDetail: Detail, onScanned?: (cou
     extraOnPc += Math.max(0, count - (matched.get(d)?.size ?? 0));
   });
   return { index, found, entries, uploads, already, alreadyBytes, renamed, extraOnPc, checkedOneByOne, folders: targets, twins };
+}
+
+/** Un fichier texte de la racine du partage (déjà connecté), par morceaux de 1 Mo (64 Mo au plus), ou null. */
+export async function readShareText(name: string): Promise<string | null> {
+  const parts: Uint8Array[] = [];
+  for (let offset = 0; offset < 64 * 2 ** 20; offset += 2 ** 20) {
+    let b64: string | null;
+    try {
+      b64 = await again(() => Pg.readRemote(name, offset, 2 ** 20));
+    } catch (e) {
+      // Fichier absent : null sur Android, erreur NOT_FOUND sur iPhone.
+      if (errorCode(e) !== 'NOT_FOUND') throw e;
+      b64 = null;
+    }
+    if (b64 == null) {
+      if (!offset) return null;
+      break;
+    }
+    const chunk = fromBase64(b64);
+    parts.push(chunk);
+    if (chunk.length < 2 ** 20) break;
+  }
+  const all = new Uint8Array(parts.reduce((n, p) => n + p.length, 0));
+  let at = 0;
+  for (const p of parts) {
+    all.set(p, at);
+    at += p.length;
+  }
+  return utf8(all);
+}
+
+/** Les fichiers qui ne sont plus que sur le disque dur (chemin en minuscules), ou null sans liste. */
+export async function readSoloList(): Promise<Map<string, PcHash> | null> {
+  const text = await readShareText(SOLO_LIST);
+  return text == null ? null : parseHashList(text);
 }
 
 export type Preview = Omit<Comparison, 'index' | 'found' | 'entries' | 'uploads' | 'twins'> & {
@@ -746,6 +791,11 @@ type VerifyOpts = {
   onProgress: (p: Progress) => void;
   /** Empreintes calculées par le PC (chemin en minuscules) : une copie qui y figure n'est pas relue. */
   pcHashes?: Map<string, { md5: string; size: number }> | null;
+  /**
+   * Fichiers qui ne sont plus que sur le disque dur, avec l'empreinte relue par le PC avant de les
+   * retirer : même empreinte que l'original pris à l'envoi, même taille, la copie est bonne.
+   */
+  diskSolo?: Map<string, { md5: string; size: number }> | null;
 };
 /** `different` : copie différente ; `missing` : plus à sa place sur le PC ; `errors` : lecture impossible. */
 type VerifyResult = { same: FreeCandidate[]; different: string[]; missing: string[]; errors: string[]; cancelled: boolean };
@@ -785,6 +835,10 @@ async function verifyNow(opts: VerifyOpts): Promise<VerifyResult> {
       return !!known && known.size === c.item.size && known.md5 === c.md5!.toLowerCase();
     });
     const trusted = new Set<FreeCandidate>();
+    for (const c of opts.candidates) {
+      const solo = c.md5 ? opts.diskSolo?.get(c.path.toLowerCase()) : undefined;
+      if (solo && solo.size === c.item.size && solo.md5 === c.md5!.toLowerCase()) trusted.add(c);
+    }
     if (listed.length) {
       // Échec ou Arrêter pendant ce contrôle : rien n'est cru, tout est relu (ou arrêté) plus bas.
       const sizes = await statInBatches(listed.map((c) => c.path), () => {}).catch(() => [] as number[]);

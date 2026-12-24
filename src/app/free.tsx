@@ -14,7 +14,7 @@ import {
 import { lang, t } from '../i18n';
 import { humanBytes, humanDuration } from '../logic';
 import { errorMessage } from '../native';
-import { readDiskList, readDiskReport, readHashList } from '../pcTools';
+import { readDiskList, readDiskReport, readDiskSolo, readHashList } from '../pcTools';
 import { useApp } from '../state';
 import { Icon, C, Card, Header, MainButton, Ring, Screen, Segmented, success, t as ty } from '../ui/kit';
 import { PhoneThumb } from '../ui/ItemThumb';
@@ -79,9 +79,13 @@ export default function Free() {
       if (run !== lookRun.current) return;
       if (!hasDisk || !diskOnly) return setCandidates(all);
       // La liste écrite par le PC après chaque copie sur le disque : même chemin, même taille.
-      const onDisk = await readDiskList(app.pc, app.password).catch(() => null);
+      const [onDisk, solo] = await Promise.all([
+        readDiskList(app.pc, app.password).catch(() => null),
+        readDiskSolo(app.pc, app.password).catch(() => null),
+      ]);
       if (run !== lookRun.current) return;
-      const kept = onDisk ? all.filter((c) => onDisk.has(c.path.toLowerCase())) : [];
+      // Plus que sur le disque (« disque dur seulement ») : sur le disque aussi, évidemment.
+      const kept = onDisk ? all.filter((c) => onDisk.has(c.path.toLowerCase()) || solo?.has(c.path.toLowerCase())) : [];
       setNotOnDisk(onDisk ? all.length - kept.length : -1);
       setCandidates(kept);
     } catch (e) {
@@ -112,7 +116,9 @@ export default function Free() {
     try {
       // Les empreintes calculées par le PC, s'il les a : bien plus rapide que tout relire.
       const pcHashes = await readHashList(app.pc, app.password).catch(() => null);
-      const v = await verifyCandidates({ pc: app.pc, password: app.password, candidates, onProgress: setProgress, pcHashes });
+      // Et ce qui n'est plus que sur le disque dur, vérifié par le PC avant de quitter le PC.
+      const diskSolo = await readDiskSolo(app.pc, app.password).catch(() => null);
+      const v = await verifyCandidates({ pc: app.pc, password: app.password, candidates, onProgress: setProgress, pcHashes, diskSolo });
       setProgress(null);
       const notes: string[] = [];
       let freed = false;

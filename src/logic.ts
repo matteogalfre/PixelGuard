@@ -97,6 +97,25 @@ export function addPresent(state: FolderState, f: RemoteFile): void {
   else state.byKey.set(key, [f]);
 }
 
+/**
+ * Où ranger un fichier du PC (chemin en minuscules) parmi les dossiers lus : directement dans l'un
+ * d'eux, ou dans un sous-dossier d'un dossier de `deep` (les mois visés). Le dossier le plus
+ * profond l'emporte. null s'il n'est dans aucun.
+ */
+export function placeInDirs(path: string, dirs: Iterable<string>, deep: Set<string>): { root: string; name: string; sub?: string } | null {
+  let best: { root: string; name: string; sub?: string } | null = null;
+  for (const root of dirs) {
+    const r = root.toLowerCase();
+    if (r && !path.startsWith(r + '/')) continue;
+    const rest = r ? path.slice(r.length + 1) : path;
+    const i = rest.lastIndexOf('/');
+    if (i >= 0 && !deep.has(root)) continue;
+    if (best && best.root.length >= root.length) continue;
+    best = { root, name: rest.slice(i + 1), sub: i >= 0 ? rest.slice(0, i) : undefined };
+  }
+  return best;
+}
+
 export function addToFolder(state: FolderState, f: RemoteFile): void {
   state.names.add(f.name.toLowerCase());
   const key = variantKey(f.name);

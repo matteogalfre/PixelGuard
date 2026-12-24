@@ -230,3 +230,15 @@ test('disque dur en pause : connu seulement avec une tâche du PC assez récente
   assert.equal(parseDiskReport(JSON.stringify(base))?.paused, null, 'ancienne tâche : on ne propose pas le choix');
   assert.equal(parseDiskReport(JSON.stringify({ ...base, request: 'paused' }))?.request, 'paused');
 });
+
+test('où va la sauvegarde : mode lu dans le bilan, demande « mode »', () => {
+  const base = { version: 2, watcher: true, checkedAt: new Date().toISOString(), configured: true };
+  assert.equal(parseDiskReport(JSON.stringify({ ...base, mode: 'disk', paused: false }))?.mode, 'disk');
+  assert.equal(parseDiskReport(JSON.stringify({ ...base, paused: true }))?.mode, null, 'tâche 0.9.2 : pas de mode');
+  assert.equal(parseDiskReport(JSON.stringify({ ...base, mode: 'nimporte' }))?.mode, null);
+  assert.equal(parseDiskReport(JSON.stringify({ ...base, request: 'diskonly' }))?.request, 'diskonly');
+  assert.deepEqual(
+    (({ at, ...rest }) => rest)(JSON.parse(diskRequest({ action: 'mode', mode: 'disk' }))),
+    { action: 'mode', mode: 'disk' },
+  );
+});

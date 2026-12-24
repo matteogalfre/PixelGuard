@@ -177,11 +177,17 @@ function Install-DiskWatcher([string]$dir, $guid = $null, $rel = $null) {
   # Sans nouveau disque, on garde celui déjà choisi (le dossier des photos, lui, suit $dir).
   if ($null -eq $guid) { $guid = if ($current) { [string]$current.guid } else { '' } }
   if ($null -eq $rel) { $rel = if ($current) { [string]$current.rel } else { '' } }
-  # « PC seulement » choisi depuis le téléphone : gardé tant que c'est le même disque.
-  $paused = [bool]($current -and $current.paused -and [string]$current.guid -eq [string]$guid)
-  $cfg = [ordered]@{ guid = $guid; rel = $rel; source = $dir; paused = $paused }
+  # Où va la sauvegarde (choisi depuis le téléphone) : gardé tant que c'est le même disque.
+  $mode = 'both'
+  if ($current -and [string]$current.guid -eq [string]$guid) {
+    if (@('pc', 'disk') -contains [string]$current.mode) { $mode = [string]$current.mode } elseif ($current.paused) { $mode = 'pc' }
+  }
+  $cfg = [ordered]@{ guid = $guid; rel = $rel; source = $dir; mode = $mode }
   [IO.File]::WriteAllText($cfgPath, ($cfg | ConvertTo-Json), (New-Object Text.UTF8Encoding $false))
   if (-not $current -or $current.guid -ne $guid -or $current.source -ne $dir) {
+    # Autre disque ou autre dossier : la liste de ce qui reste sur le PC est refaite au passage
+    # suivant, sans rien retirer du PC ce tour-là.
+    Remove-Item (Join-Path $ToolDir 'garder-sur-pc.txt') -ErrorAction SilentlyContinue
     Remove-Item (Join-Path $ToolDir 'etat.json') -ErrorAction SilentlyContinue
   }
   $action = New-ScheduledTaskAction -Execute 'powershell.exe' `
@@ -407,11 +413,26 @@ $src = ([string]$cfg.source).TrimEnd('\')
 $reportPath = Join-Path $src '.pixelguard-disque.json'
 $requestPath = Join-Path $src '.pixelguard-disque-demande.json'
 
+# Où va la sauvegarde : both (PC et disque dur), pc (PC seulement), disk (disque dur seulement :
+# le PC garde les nouvelles photos le temps de les copier et de vérifier la copie, puis les retire).
+# Une config d'avant la 0.9.5 n'a que « paused ».
+function Get-Mode($c) {
+  $m = [string]$c.mode
+  if (@('both', 'pc', 'disk') -contains $m) { return $m }
+  if ($c.paused) { return 'pc' }
+  'both'
+}
+
+# « Disque dur seulement » ne retire du PC que ce qui y est arrivé après ce choix : ce qui y était
+# déjà reste, listé ici.
+$keepPath = Join-Path $here 'garder-sur-pc.txt'
+
 function Save-Config($guid, $rel) {
-  $next = [ordered]@{ guid = [string]$guid; rel = [string]$rel; source = $src }
+  $next = [ordered]@{ guid = [string]$guid; rel = [string]$rel; source = $src; mode = 'both' }
   [IO.File]::WriteAllText($cfgPath, ($next | ConvertTo-Json), $utf8)
   $script:cfg = [pscustomobject]$next
   Remove-Item -LiteralPath $statePath -ErrorAction SilentlyContinue
+  Remove-Item -LiteralPath $keepPath -ErrorAction SilentlyContinue
 }
 
 # Ce que la tâche retient d'un passage à l'autre. verify* : la vérification mensuelle du disque,
@@ -452,8 +473,11 @@ $r = [ordered]@{
   lastSeen = [string](Keep 'lastSeen' '')
   lastSync = [string](Keep 'lastSync' '')
   syncing = $false
-  # « PC seulement » : le disque est connu mais plus rien n'y est copié.
+  # Où va la sauvegarde (voir Get-Mode). paused : pour les applis 0.9.2 à 0.9.4.
+  mode = 'both'
   paused = $false
+  # « Disque dur seulement » : fichiers retirés du PC à ce passage, une fois leur copie vérifiée.
+  movedOff = 0
   phase = ''
   todo = 0
   verified = 0
@@ -530,13 +554,17 @@ function Invoke-Request {
     $r.request = 'stopped'
     return
   }
-  if ($req.action -eq 'pause' -or $req.action -eq 'resume') {
+  if (@('pause', 'resume', 'mode') -contains $req.action) {
     if (-not $cfg.guid) { $r.request = 'invalid'; return }
-    # Sans toucher à l'état (vérification en cours, dernière copie) : seulement la pause.
-    $next = [ordered]@{ guid = [string]$cfg.guid; rel = [string]$cfg.rel; source = $src; paused = ($req.action -eq 'pause') }
+    $mode = if ($req.action -eq 'pause') { 'pc' } elseif ($req.action -eq 'resume') { 'both' } else { [string]$req.mode }
+    if (@('both', 'pc', 'disk') -notcontains $mode) { $r.request = 'invalid'; return }
+    # Ce qui est sur le PC au moment de passer en « disque dur seulement » y reste.
+    if ($mode -eq 'disk' -and (Get-Mode $cfg) -ne 'disk') { Save-Keep }
+    # Sans toucher à l'état (vérification en cours, dernière copie) : seulement le mode.
+    $next = [ordered]@{ guid = [string]$cfg.guid; rel = [string]$cfg.rel; source = $src; mode = $mode }
     [IO.File]::WriteAllText($cfgPath, ($next | ConvertTo-Json), $utf8)
     $script:cfg = [pscustomobject]$next
-    $r.request = if ($next.paused) { 'paused' } else { 'resumed' }
+    $r.request = if ($mode -eq 'pc') { 'paused' } elseif ($mode -eq 'disk') { 'diskonly' } else { 'resumed' }
     return
   }
   if ($req.action -ne 'set') { $r.request = 'invalid'; return }
@@ -618,10 +646,64 @@ function Get-Todo([string]$target) {
     Where-Object { $_ -and (Test-Path -LiteralPath $_ -PathType Leaf) })
 }
 
+# Les fichiers qui ne sont plus que sur le disque (« disque dur seulement ») : « md5 <tab> taille
+# <tab> chemin », comme les empreintes. Le téléphone les compte comme sauvegardés, et peut libérer
+# une photo dont l'empreinte prise à l'envoi est la même.
+$soloPath = Join-Path $src '.pixelguard-disque-seul.txt'
+function Read-Solo {
+  $map = @{}
+  if (Test-Path -LiteralPath $soloPath) {
+    foreach ($line in [IO.File]::ReadAllLines($soloPath, $utf8)) {
+      $p = $line.Split("`t")
+      if ($p.Count -eq 3) { $map[$p[2]] = $line }
+    }
+  }
+  $map
+}
+function Write-Solo($map) {
+  $tmp = Join-Path $src '.pixelguard-disque-seul.tmp'
+  [IO.File]::WriteAllLines($tmp, [string[]]@($map.Values | Sort-Object), $utf8)
+  Move-Item -LiteralPath $tmp -Destination $soloPath -Force
+}
+function Save-Keep {
+  [IO.File]::WriteAllLines($keepPath, [string[]]@((Get-Files $src).Keys), $utf8)
+}
+
+# « Disque dur seulement » : un fichier arrivé sur le PC depuis ce choix en est retiré seulement
+# si sa copie est sur le disque, à la même taille, avec la même empreinte MD5, relue des deux
+# côtés juste avant. Sinon il reste sur le PC et sera repris au passage suivant.
+function Move-ToDisk([string]$target) {
+  # Pas de liste de ce qui doit rester : on la fait, et rien ne part ce tour-ci.
+  if (-not (Test-Path -LiteralPath $keepPath)) { Save-Keep; return 0 }
+  $keep = @{}
+  foreach ($l in [IO.File]::ReadAllLines($keepPath, $utf8)) { if ($l) { $keep[$l] = $true } }
+  $solo = Read-Solo
+  $moved = 0
+  $pcFiles = Get-Files $src
+  foreach ($rel in @($pcFiles.Keys)) {
+    if ($keep.ContainsKey($rel)) { continue }
+    $a = Join-Path $src ($rel.Replace('/', '\'))
+    $b = Join-Path $target ($rel.Replace('/', '\'))
+    try {
+      if (-not (Test-Path -LiteralPath $b -PathType Leaf)) { continue }
+      if ((Get-Item -LiteralPath $b -Force).Length -ne $pcFiles[$rel]) { continue }
+      $h = (Get-FileHash -LiteralPath $a -Algorithm MD5).Hash
+      if ($h -ne (Get-FileHash -LiteralPath $b -Algorithm MD5).Hash) { continue }
+      Remove-Item -LiteralPath $a -Force
+      $solo[$rel] = "$($h.ToLowerInvariant())`t$($pcFiles[$rel])`t$rel"
+      $moved++
+    } catch { }
+  }
+  if ($moved) { Write-Solo $solo }
+  $moved
+}
+
 function Invoke-Sync {
   if (-not $cfg.guid) { return }
   $r.configured = $true
-  $r.paused = [bool]$cfg.paused
+  $mode = Get-Mode $cfg
+  $r.mode = $mode
+  $r.paused = ($mode -eq 'pc')
   # Le disque : le dossier marqué de notre identifiant, quelle que soit sa lettre aujourd'hui.
   $target = $null
   foreach ($d in @(Get-PSDrive -PSProvider FileSystem -ErrorAction SilentlyContinue)) {
@@ -646,7 +728,7 @@ function Invoke-Sync {
   Set-Space $target 'diskFree' 'diskSize'
   # « PC seulement » : le disque est vu, mais rien n'y est copié ni vérifié. À la reprise, il
   # rattrape tout ce qui est arrivé sur le PC entre-temps.
-  if ($cfg.paused) {
+  if ($mode -eq 'pc') {
     Save-State
     return
   }
@@ -705,6 +787,8 @@ function Invoke-Sync {
       if ($i % 100 -eq 0) { $r.verified = $i; $r.checkedAt = (Now); Write-Report }
     }
   }
+  # « Disque dur seulement » : ce qui est bien arrivé sur le disque quitte le PC.
+  if ($mode -eq 'disk') { $r.movedOff = Move-ToDisk $target }
   $left = @(Get-Todo $target)
   $r.syncing = $false
   $r.phase = ''
@@ -722,6 +806,14 @@ function Invoke-Sync {
   $diskFiles = Get-Files $target
   $r.pcFolders = Count-Folders $pcFiles
   $r.diskFolders = Count-Folders $diskFiles
+  # Un fichier qui n'est plus que sur le disque et qu'on n'y trouve plus (effacé, changé) sort
+  # de la liste : le téléphone ne le comptera plus comme sauvegardé. Disque illisible : on ne
+  # touche à rien.
+  $solo = Read-Solo
+  if ($solo.Count -and $diskFiles.Count) {
+    $drop = @($solo.Keys | Where-Object { -not $diskFiles.ContainsKey($_) -or [string]$diskFiles[$_] -ne $solo[$_].Split("`t")[1] })
+    if ($drop.Count) { foreach ($k in $drop) { $solo.Remove($k) }; Write-Solo $solo }
+  }
   Write-DiskList $pcFiles $diskFiles (@($damaged) + @($state.verifyBad))
   Set-Space $target 'diskFree' 'diskSize'
   $state.lastSync = $r.lastSync

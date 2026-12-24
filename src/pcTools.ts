@@ -1,8 +1,8 @@
 // Les outils qui regardent ce qui est déjà sur le PC : doublons, vérification des copies, bilan
 // du disque dur externe, et photos ramenées sur le téléphone.
 
-import { connect } from './engine';
-import { DISK_LIST, HASH_LIST, parseHashList, type PcHash, DISK_REPORT, DISK_REQUEST, diskRequest, parseDiskList, parseDiskReport, watcherStale, type DiskReport } from './diskReport';
+import { connect, readSoloList } from './engine';
+import { DISK_LIST, HASH_LIST, parseHashList, type PcHash, DISK_REPORT, DISK_REQUEST, diskRequest, parseDiskList, parseDiskReport, watcherStale, type DiskMode, type DiskReport } from './diskReport';
 import { fromBase64, rotationFromHead, takenFromHead, thumbnailFromHead, toBase64, utf8, utf8Encode } from './exif';
 import { forgetGallery } from './gallery';
 import {
@@ -390,6 +390,37 @@ export async function requestDisk(
   await connect(pc, password);
   await again(() => Pg.writeRemote(DISK_REQUEST, toBase64(utf8Encode(diskRequest(r)))));
   lastReport = null;
+}
+
+/** Où va la sauvegarde d'après le bilan (une tâche d'avant la 0.9.5 ne connaît que la pause). */
+export function reportMode(report: DiskReport): DiskMode {
+  return report.mode ?? (report.paused ? 'pc' : 'both');
+}
+
+// Le choix qu'on vient de faire, le temps que la tâche du PC le prenne en compte (elle passe
+// chaque minute) : l'accueil et l'écran du choix montrent celui-là d'ici là.
+let wantedMode: DiskMode | null = null;
+
+export function shownMode(report: DiskReport): DiskMode {
+  const now = reportMode(report);
+  if (wantedMode === now) wantedMode = null;
+  return wantedMode ?? now;
+}
+
+export async function setDiskMode(pc: PcSettings, password: string, report: DiskReport, mode: DiskMode): Promise<void> {
+  // Tâche d'avant la 0.9.5 : seulement la pause (« disque dur seulement » n'est pas proposé).
+  await requestDisk(pc, password, report.mode == null ? { action: mode === 'pc' ? 'pause' : 'resume' } : { action: 'mode', mode });
+  wantedMode = mode;
+}
+
+/**
+ * Les fichiers qui ne sont plus que sur le disque dur, ou null. Comme les empreintes, seulement si
+ * la tâche du PC tourne : c'est elle qui retire de la liste ce qui a disparu du disque.
+ */
+export async function readDiskSolo(pc: PcSettings, password: string): Promise<Map<string, PcHash> | null> {
+  const report = await readDiskReport(pc, password, true);
+  if (!report?.watcher || watcherStale(report)) return null;
+  return readSoloList();
 }
 
 /** Photos envoyées sur le PC depuis la dernière copie sur le disque, d'après l'historique. */
